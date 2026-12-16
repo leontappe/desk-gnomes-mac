@@ -73,20 +73,26 @@ red pipeline headbanging, a release the guitar. Off until you connect.
 
 | GitLab event | Gnome plays (first one the character has) | Bubble |
 |---|---|---|
-| Pipeline failed | headbang, saw, smoke, vape, yawn | Pipeline rot 💥 project !MR |
-| Pipeline green again (same ref) | dance, sing, wave | Wieder grün ✅ |
-| Merge request merged (by that person) | beer, dance, wave | !123 gemergt 🍺 title |
-| Merge request approved | wave | LGTM 👍 !123 |
-| Merge request opened | vibecode, laptop, hack | Neuer MR: title |
-| Push to main/master (not merge commits) | hack, laptop, vibecode | → main: commit title |
-| Tag pushed | guitar, sing, dance | Release v1.2.3 🎸 |
-| Comment (once per thread and half hour) | talk, laptop, look | Kommentar zu title |
-| Issue opened / closed | yawn, look / bosseln, dance, wave | Neues Ticket: title / #12 erledigt |
+| Pipeline failed | headbang, saw, smoke, vape, yawn | Pipeline rot 💥 project!85 / project main |
+| Pipeline green again (same ref) | dance, sing, wave | Wieder grün ✅ project main |
+| Merge request merged (by that person) | beer, dance, wave | project!123 gemergt 🍺 title |
+| Merge request approved | wave | LGTM 👍 project!123 title |
+| Merge request opened | vibecode, laptop, hack | Neuer MR in project: title |
+| Push to main/master (not merge commits) | hack, laptop, vibecode | → project/main: commit title |
+| Tag pushed | guitar, sing, dance | Release project v1.2.3 🎸 |
+| Comment (once per thread and half hour) | talk, laptop, look | Kommentar in project zu title |
+| Issue opened / closed | yawn, look / bosseln, dance, wave | Neues Ticket in project: title / project#12 erledigt |
+
+Bubbles with ↗ are links: click one to open the merge request, issue, comment, commit, tag or
+pipeline in GitLab (switch off with “Click a bubble to open it in GitLab”). The rows of the Live view
+open the same pages.
 
 How it works: the app polls the GitLab API as you, one request at a time, so a full round over all
 watched people takes about a minute (`/users/:username/events`, and the pipelines of the projects a
-person pushed to in the last six hours, filtered by `username`). It starts from “now”, so old events
-never flood in. A person reacts at most every three minutes (the most important event wins), reactions
+person pushed to in the last six hours, filtered by `username`). Only what happens after the app
+started counts, also after it was closed for a while, so old events never flood in. Pipelines count
+when the person started them by a push, an MR, by hand or via the API; scheduled, downstream and child
+pipelines don't, since they run under the name of whoever owns the schedule or the upstream pipeline. A person reacts at most every three minutes (the most important event wins), reactions
 start at least 15 s apart, and someone who is not on the desktop is brought on for it. It pauses while
 the gnomes are hidden or the screens sleep. **Try It** in the settings plays a few made-up reactions.
 

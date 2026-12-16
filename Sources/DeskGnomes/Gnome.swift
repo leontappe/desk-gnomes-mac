@@ -7,6 +7,8 @@ protocol GnomeHost: AnyObject {
     /// 0.5 calm, 1 normal, 2 hyper.
     var liveliness: Double { get }
     var gravity: CGFloat { get }
+    /// Whether speech bubbles with a GitLab link may be clicked.
+    var bubbleLinks: Bool { get }
     /// Weight of an extra for random picks (settings may boost some actions).
     func weight(of extra: Extra) -> Double
     func spawnBall(_ ball: Ball)
@@ -501,10 +503,12 @@ final class Gnome {
         }
     }
 
-    func say(_ text: String? = nil) {
+    func say(_ text: String? = nil, url: URL? = nil) {
         guard panel.isVisible, !isLeaving, let t = text ?? skin.sayings.randomElement() else { return }
         bubble?.close()
-        let b = Bubble(text: t, seconds: 4 + Double(t.count) * 0.05)
+        let link = (host?.bubbleLinks ?? false) ? url : nil
+        // Linked bubbles stay longer: there is something to click.
+        let b = Bubble(text: t, seconds: 4 + Double(t.count) * 0.05 + (link != nil ? 4 : 0), url: link)
         bubble = b
         sayingIn = Double.random(in: host?.sayingInterval ?? 45...180)
         place()

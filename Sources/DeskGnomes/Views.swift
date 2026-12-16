@@ -54,15 +54,27 @@ final class Bubble {
     private static let pad: CGFloat = 7
     private static let tail: CGFloat = 7
 
-    init(text: String, seconds: Double) {
+    /// With a URL the bubble is clickable and opens it.
+    init(text: String, seconds: Double, url: URL? = nil) {
         remaining = seconds
         let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: NSColor.black]
-        let str = NSAttributedString(string: text, attributes: attrs)
+        let str = NSMutableAttributedString(string: text, attributes: attrs)
+        if url != nil {
+            str.append(NSAttributedString(string: " ↗", attributes: [.font: Self.font, .foregroundColor: NSColor.systemBlue]))
+        }
         let bounds = str.boundingRect(with: NSSize(width: 220, height: 400), options: [.usesLineFragmentOrigin])
         let size = NSSize(width: ceil(bounds.width) + 2 * Self.pad, height: ceil(bounds.height) + 2 * Self.pad + Self.tail)
         panel = makeOverlayPanel(size: size)
-        panel.ignoresMouseEvents = true
-        panel.contentView = BubbleView(text: str, pad: Self.pad, tail: Self.tail)
+        panel.ignoresMouseEvents = url == nil
+        let view = BubbleView(text: str, pad: Self.pad, tail: Self.tail)
+        if let url {
+            view.toolTip = url.absoluteString
+            view.onClick = { [weak self] in
+                NSWorkspace.shared.open(url)
+                self?.remaining = 0
+            }
+        }
+        panel.contentView = view
     }
 
     func follow(centerX: CGFloat, top: CGFloat, within screen: CGRect) {
@@ -83,6 +95,21 @@ private final class BubbleView: NSView {
     let pad: CGFloat
     let tail: CGFloat
     var tailX: CGFloat = 0 { didSet { if abs(tailX - oldValue) > 0.5 { needsDisplay = true } } }
+    var onClick: (() -> Void)? {
+        didSet {
+            trackingAreas.forEach(removeTrackingArea)
+            if onClick != nil {
+                addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeAlways, .inVisibleRect],
+                                               owner: self, userInfo: nil))
+            }
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func cursorUpdate(with event: NSEvent) {
+        if onClick != nil { NSCursor.pointingHand.set() } else { super.cursorUpdate(with: event) }
+    }
 
     init(text: NSAttributedString, pad: CGFloat, tail: CGFloat) {
         self.text = text

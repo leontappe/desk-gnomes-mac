@@ -157,6 +157,8 @@ struct Activity {
     let detail: String
     /// Short text without titles (when titles are switched off).
     let plain: String
+    /// The page on GitLab: merge request, issue, commit, tag or pipeline.
+    var url: URL? = nil
 }
 
 private func shorten(_ s: String, _ n: Int = 48) -> String {
@@ -164,26 +166,73 @@ private func shorten(_ s: String, _ n: Int = 48) -> String {
     return t.count > n ? String(t.prefix(n - 1)) + "…" : t
 }
 
+/// Whether an event is one gnomes react to; checked before looking up its project name.
+func isInteresting(event e: [String: Any]) -> Bool {
+    classify(event: e, project: nil, projectURL: nil) != nil
+}
+
+/// Link to what an event is about, below the project's web URL.
+private func eventURL(_ e: [String: Any], projectURL: String?) -> URL? {
+    guard let base = projectURL else { return nil }
+    let type = e["target_type"] as? String ?? ""
+    let iid = e["target_iid"] as? Int
+    var path: String?
+    switch type {
+    case "MergeRequest": path = iid.map { "/-/merge_requests/\($0)" }
+    case "Issue": path = iid.map { "/-/issues/\($0)" }
+    case "Note", "DiffNote", "DiscussionNote":
+        let note = e["note"] as? [String: Any]
+        let nIID = note?["noteable_iid"] as? Int
+        switch note?["noteable_type"] as? String {
+        case "MergeRequest": path = nIID.map { "/-/merge_requests/\($0)" }
+        case "Issue": path = nIID.map { "/-/issues/\($0)" }
+        case "Commit": path = (note?["commit_id"] as? String).map { "/-/commit/\($0)" }
+        default: path = nil
+        }
+        if let id = note?["id"] as? Int, let p = path { path = p + "#note_\(id)" }
+    default:
+        if let push = e["push_data"] as? [String: Any] {
+            let ref = push["ref"] as? String ?? ""
+            if push["ref_type"] as? String == "tag" {
+                path = "/-/tags/" + (ref.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ref)
+            } else if let sha = push["commit_to"] as? String {
+                path = "/-/commit/\(sha)"
+            }
+        }
+    }
+    return URL(string: base + (path ?? ""))
+}
+
 /// Turns one entry of the GitLab Events API into an activity, or nil for things gnomes ignore.
-func classify(event e: [String: Any]) -> Activity? {
+/// `project` is the project's path (the Events API only has its id); references then read the
+/// way GitLab writes them, e.g. "m3-helmfile!42" and "inbox#12".
+func classify(event e: [String: Any], project: String?, projectURL: String?) -> Activity? {
+    guard var a = classifyText(event: e, project: project) else { return nil }
+    a.url = eventURL(e, projectURL: projectURL)
+    return a
+}
+
+private func classifyText(event e: [String: Any], project: String?) -> Activity? {
     guard let user = e["author_username"] as? String, let action = e["action_name"] as? String else { return nil }
     let type = e["target_type"] as? String ?? ""
     let title = e["target_title"] as? String ?? ""
-    let iid = (e["target_iid"] as? Int).map { "!\($0)" } ?? ""
-    let issueRef = (e["target_iid"] as? Int).map { "#\($0)" } ?? ""
+    let proj = project ?? ""
+    let mr = (e["target_iid"] as? Int).map { "\(proj)!\($0)" } ?? proj
+    let issue = (e["target_iid"] as? Int).map { "\(proj)#\($0)" } ?? proj
+    let inProj = project.map { " in \($0)" } ?? ""
     switch (action, type) {
     case ("accepted", "MergeRequest"):
-        return Activity(username: user, kind: .merged, detail: "\(iid) gemergt 🍺 \(shorten(title, 36))", plain: "Gemergt! 🍺")
+        return Activity(username: user, kind: .merged, detail: "\(mr) gemergt 🍺 \(shorten(title, 36))", plain: "Gemergt! 🍺")
     case ("approved", "MergeRequest"):
-        return Activity(username: user, kind: .approved, detail: "LGTM 👍 \(iid)", plain: "LGTM 👍")
+        return Activity(username: user, kind: .approved, detail: "LGTM 👍 \(mr) \(shorten(title, 30))", plain: "LGTM 👍")
     case ("opened", "MergeRequest"):
-        return Activity(username: user, kind: .mrOpened, detail: "Neuer MR: \(shorten(title))", plain: "Neuer MR!")
+        return Activity(username: user, kind: .mrOpened, detail: "Neuer MR\(inProj): \(shorten(title, 40))", plain: "Neuer MR!")
     case ("opened", "Issue"):
-        return Activity(username: user, kind: .issueOpened, detail: "Neues Ticket: \(shorten(title))", plain: "Neues Ticket…")
+        return Activity(username: user, kind: .issueOpened, detail: "Neues Ticket\(inProj): \(shorten(title, 40))", plain: "Neues Ticket…")
     case ("closed", "Issue"):
-        return Activity(username: user, kind: .issueClosed, detail: "\(issueRef) erledigt ✔︎", plain: "Erledigt ✔︎")
+        return Activity(username: user, kind: .issueClosed, detail: "\(issue) erledigt ✔︎ \(shorten(title, 30))", plain: "Erledigt ✔︎")
     case ("commented on", _):
-        return Activity(username: user, kind: .comment, detail: "Kommentar zu \(shorten(title, 40))", plain: "💬")
+        return Activity(username: user, kind: .comment, detail: "Kommentar\(inProj) zu \(shorten(title, 36))", plain: "💬")
     default:
         break
     }
@@ -191,22 +240,27 @@ func classify(event e: [String: Any]) -> Activity? {
         let ref = push["ref"] as? String ?? ""
         let refType = push["ref_type"] as? String ?? ""
         if refType == "tag", action == "pushed new" {
-            return Activity(username: user, kind: .tag, detail: "Release \(shorten(ref, 30)) 🎸", plain: "Release! 🎸")
+            let what = project.map { "\($0) \(shorten(ref, 24))" } ?? shorten(ref, 30)
+            return Activity(username: user, kind: .tag, detail: "Release \(what) 🎸", plain: "Release! 🎸")
         }
         if refType == "branch", ["main", "master"].contains(ref) {
             let commit = push["commit_title"] as? String ?? ""
             // Merge commits come with their own "merged" event.
             if commit.hasPrefix("Merge branch") || commit.hasPrefix("Merge pull request") || commit.hasPrefix("Merge remote") { return nil }
-            return Activity(username: user, kind: .pushMain, detail: "→ \(ref): \(shorten(commit, 40))", plain: "Direkt auf \(ref)!")
+            let target = project.map { "\($0)/\(ref)" } ?? ref
+            return Activity(username: user, kind: .pushMain, detail: "→ \(target): \(shorten(commit, 36))", plain: "Direkt auf \(ref)!")
         }
     }
     return nil
 }
 
-func pipelineRefName(_ ref: String) -> String {
-    if ref.hasPrefix("refs/merge-requests/"), let n = ref.split(separator: "/").dropFirst(2).first { return "!\(n)" }
-    return ref
+/// "refs/merge-requests/85/head" in project "agent" → "agent!85"; a branch → "agent main".
+func pipelineRefName(_ ref: String, project: String) -> String {
+    if ref.hasPrefix("refs/merge-requests/"), let n = ref.split(separator: "/").dropFirst(2).first { return "\(project)!\(n)" }
+    return "\(project) \(ref)"
 }
+
+
 
 // MARK: - Watcher
 
@@ -235,7 +289,7 @@ final class GitLabWatcher {
     private var activeProjects: [String: [Int: Date]] = [:]
     private var pipelineSeen: [Int: String] = [:]
     private var failedRefs: Set<String> = []
-    private var projectNames: [Int: String] = [:]
+    private var projects: [Int: (path: String, web: String?)] = [:]
     private var backoffUntil = Date.distantPast
     /// Comment threads already reacted to: "user|project|title" → time.
     private var commentSeen: [String: Date] = [:]
@@ -359,7 +413,11 @@ final class GitLabWatcher {
             return
         }
         for (id, e) in sorted where id > seen {
-            guard let a = classify(event: e) else { continue }
+            // After the app was closed, the stored marker is old: only what happened since this start counts.
+            let created = (e["created_at"] as? String).flatMap { ISO8601DateFormatter.lenient($0) } ?? Date()
+            guard created >= startedAt.addingTimeInterval(-120), isInteresting(event: e) else { continue }
+            let info = try? await (e["project_id"] as? Int).asyncMap { try await self.project($0) }
+            guard let a = classify(event: e, project: info?.path, projectURL: info?.web ?? nil) else { continue }
             if a.kind == .comment {
                 // A review is many comments on one thing: react once per half hour and thread.
                 let key = "\(u)|\(e["project_id"] as? Int ?? 0)|\(e["target_title"] as? String ?? "")"
@@ -378,6 +436,12 @@ final class GitLabWatcher {
                                               ["username": u, "updated_after": after, "per_page": "10"]) as? [[String: Any]] else { return }
         for p in list.reversed() {
             guard let id = p["id"] as? Int, let status = p["status"] as? String else { continue }
+            // Only pipelines the person started by pushing, from an MR or by hand: a nightly schedule
+            // runs as its owner, and downstream/child pipelines as whoever triggered upstream.
+            guard ["push", "merge_request_event", "web", "api"].contains(p["source"] as? String ?? "") else {
+                pipelineSeen[id] = status
+                continue
+            }
             let ref = p["ref"] as? String ?? ""
             let key = "\(project):\(ref)"
             defer { pipelineSeen[id] = status }
@@ -386,22 +450,28 @@ final class GitLabWatcher {
                 failedRefs.insert(key)
                 let name = try await projectName(project)
                 onActivity?(Activity(username: u, kind: .pipelineFailed,
-                                     detail: "Pipeline rot 💥 \(name) \(pipelineRefName(ref))", plain: "Pipeline rot 💥"))
+                                     detail: "Pipeline rot 💥 \(pipelineRefName(ref, project: name))", plain: "Pipeline rot 💥",
+                                     url: (p["web_url"] as? String).flatMap(URL.init(string:))))
             } else if status == "success", failedRefs.contains(key) {
                 failedRefs.remove(key)
+                let name = try await projectName(project)
                 onActivity?(Activity(username: u, kind: .pipelineFixed,
-                                     detail: "Wieder grün ✅ \(pipelineRefName(ref))", plain: "Wieder grün ✅"))
+                                     detail: "Wieder grün ✅ \(pipelineRefName(ref, project: name))", plain: "Wieder grün ✅",
+                                     url: (p["web_url"] as? String).flatMap(URL.init(string:))))
             }
         }
+        if pipelineSeen.count > 2000 { pipelineSeen = [:] }
     }
 
-    private func projectName(_ id: Int) async throws -> String {
-        if let n = projectNames[id] { return n }
+    private func project(_ id: Int) async throws -> (path: String, web: String?) {
+        if let p = projects[id] { return p }
         let p = try await client.get("projects/\(id)") as? [String: Any]
-        let n = (p?["path"] as? String) ?? "#\(id)"
-        projectNames[id] = n
-        return n
+        let info = ((p?["path"] as? String) ?? "#\(id)", p?["web_url"] as? String)
+        projects[id] = info
+        return info
     }
+
+    private func projectName(_ id: Int) async throws -> String { try await project(id).path }
 }
 
 extension ISO8601DateFormatter {
@@ -528,4 +598,13 @@ struct GitLabLogEntry {
     let kind: ActivityKind
     let text: String
     var status: String
+    let url: URL?
+}
+
+
+extension Optional {
+    func asyncMap<T>(_ f: (Wrapped) async throws -> T) async rethrows -> T? {
+        guard let v = self else { return nil }
+        return try await f(v)
+    }
 }

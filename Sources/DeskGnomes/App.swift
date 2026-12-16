@@ -41,9 +41,22 @@ enum Main {
                 for u in users where !u.isEmpty {
                     do {
                         let list = try await client.get("users/\(u)/events", ["per_page": "30"]) as? [[String: Any]] ?? []
-                        let acts = list.compactMap(classify(event:))
+                        var infos: [Int: [String: Any]] = [:]
+                        var acts: [Activity] = []
+                        for e in list where isInteresting(event: e) {
+                            var info: [String: Any]?
+                            if let pid = e["project_id"] as? Int {
+                                if infos[pid] == nil { infos[pid] = (try? await client.get("projects/\(pid)")) as? [String: Any] }
+                                info = infos[pid]
+                            }
+                            if let a = classify(event: e, project: info?["path"] as? String, projectURL: info?["web_url"] as? String) {
+                                acts.append(a)
+                            }
+                        }
                         print("\(u): \(list.count) events, \(acts.count) reactions")
-                        for a in acts.prefix(4) { print("   \(a.kind.rawValue) → \(a.kind.actions.first ?? "") “\(a.detail)”") }
+                        for a in acts.prefix(4) {
+                            print("   \(a.kind.rawValue) → \(a.kind.actions.first ?? "") “\(a.detail)” \(a.url?.absoluteString ?? "-")")
+                        }
                     } catch { print("\(u): \(error.localizedDescription)") }
                 }
                 exit(0)
@@ -239,6 +252,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     var gitlabScope: Int {
         get { defaults.object(forKey: "gitlabScope") as? Int ?? 1 }
         set { defaults.set(newValue, forKey: "gitlabScope"); restartGitLab() }
+    }
+
+    var bubbleLinks: Bool {
+        get { defaults.object(forKey: "bubbleLinks") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "bubbleLinks") }
     }
 
     var gitlabTitles: Bool {
@@ -610,7 +628,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     private func log(_ a: Activity, skinID: String?, _ status: String) -> Int {
         logSeq += 1
         gitlabLog.insert(GitLabLogEntry(id: logSeq, time: Date(), username: a.username, skinID: skinID,
-                                        kind: a.kind, text: a.detail, status: status), at: 0)
+                                        kind: a.kind, text: a.detail, status: status, url: a.url), at: 0)
         if gitlabLog.count > 20 { gitlabLog.removeLast(gitlabLog.count - 20) }
         settings?.refreshLive()
         return logSeq
@@ -660,7 +678,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             lastAnyReaction = now
             let action = a.kind.actions.first(where: { g.skin.extras[$0] != nil }) ?? (g.skin.extras["wave"] != nil ? "wave" : nil)
             if let action { g.playAction(action) }
-            g.say(gitlabTitles ? a.detail : a.plain)
+            g.say(gitlabTitles ? a.detail : a.plain, url: a.url)
             setLogStatus(entry, (demo ? "demo, " : "") + (action.map { "played \($0)" } ?? "said it"))
             demoEntries.remove(entry)
             if debug { print("gitlab: \(g.skin.name) reacts to \(a.kind.rawValue)"); fflush(stdout) }
@@ -753,14 +771,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     @objc func gitlabDemo() {
         let linked = skins.filter { activeIDs.contains($0.id) }
         guard !linked.isEmpty else { return }
-        let samples: [(ActivityKind, String)] = [
-            (.merged, "!42 gemergt 🍺 Demo-Feature"), (.pipelineFailed, "Pipeline rot 💥 demo main"),
-            (.approved, "LGTM 👍 !42"), (.tag, "Release v1.0.0 🎸"), (.pipelineFixed, "Wieder grün ✅ main"),
+        // Made up, but the links go to this app's own project so clicking a bubble can be tried.
+        let repo = Self.releasesURL.deletingLastPathComponent().deletingLastPathComponent()
+        let samples: [(ActivityKind, String, URL)] = [
+            (.merged, "desk-gnomes-mac!42 gemergt 🍺 Demo-Feature", repo.appendingPathComponent("-/merge_requests")),
+            (.pipelineFailed, "Pipeline rot 💥 desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
+            (.approved, "LGTM 👍 desk-gnomes-mac!42", repo.appendingPathComponent("-/merge_requests")),
+            (.tag, "Release desk-gnomes-mac v1.0.0 🎸", Self.releasesURL),
+            (.pipelineFixed, "Wieder grün ✅ desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
         ]
-        for (i, (kind, text)) in samples.enumerated() {
+        for (i, (kind, text, url)) in samples.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 3) {
                 guard let s = linked.randomElement() else { return }
-                self.deliver(Activity(username: "", kind: kind, detail: text, plain: text), to: s.id, force: true)
+                self.deliver(Activity(username: "", kind: kind, detail: text, plain: text, url: url), to: s.id, force: true)
             }
         }
     }

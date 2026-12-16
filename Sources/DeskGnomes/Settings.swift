@@ -28,6 +28,7 @@ protocol SettingsModel: AnyObject {
     var gitlabEnabled: Bool { get set }
     var gitlabScope: Int { get set }
     var gitlabTitles: Bool { get set }
+    var bubbleLinks: Bool { get set }
     var gitlabState: String { get }
     var gitlabCandidates: [String: [String]] { get }
     var gitlabLog: [GitLabLogEntry] { get }
@@ -69,8 +70,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let glConnect = NSButton(title: "Connect…", target: nil, action: nil)
     private let glEnabled = NSButton(checkboxWithTitle: "React to GitLab activity", target: nil, action: nil)
     private let glScope = NSPopUpButton()
-    private let glTitles = NSButton(checkboxWithTitle: "Show merge request, issue and project names in bubbles", target: nil, action: nil)
+    private let glTitles = NSButton(checkboxWithTitle: "Show names in bubbles", target: nil, action: nil)
     private var glKinds: [ActivityKind: NSButton] = [:]
+    private let glLinks = NSButton(checkboxWithTitle: "Click a bubble to open it in GitLab", target: nil, action: nil)
+    private var liveURLs: [URL?] = []
     private let glProgress = NSTextField(labelWithString: "")
     private let peopleStack = NSStackView()
     private let liveStatus = NSTextField(labelWithString: "")
@@ -298,6 +301,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glEnabled.action = #selector(glOptionChanged(_:))
         glTitles.target = self
         glTitles.action = #selector(glOptionChanged(_:))
+        glLinks.target = self
+        glLinks.action = #selector(glOptionChanged(_:))
+        let bubbleRow = NSStackView(views: [glTitles, glLinks])
+        bubbleRow.spacing = 20
         glScope.removeAllItems()
         glScope.addItems(withTitles: ["only my own activity", "everyone in the cast"])
         glScope.target = self
@@ -376,6 +383,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             status.widthAnchor.constraint(equalToConstant: 160).isActive = true
             let row = NSStackView(views: [time, icon, text, status])
             row.spacing = 6
+            let index = liveRows.count
+            row.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(liveRowClicked(_:))))
+            row.identifier = NSUserInterfaceItemIdentifier("live-\(index)")
             liveRows.append((row, time, icon, text, status))
             liveViews.append(row)
         }
@@ -384,7 +394,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         live.alignment = .leading
         live.spacing = 3
 
-        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, glTitles, liveTitle, liveStatus, live,
+        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, bubbleRow, liveTitle, liveStatus, live,
                                        peopleTitle, peopleButtons, scroll])
         page.orientation = .vertical
         page.alignment = .leading
@@ -392,7 +402,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         page.setCustomSpacing(2, after: title)
         page.setCustomSpacing(12, after: explain)
         page.setCustomSpacing(10, after: scopeRow)
-        page.setCustomSpacing(16, after: glTitles)
+        page.setCustomSpacing(16, after: bubbleRow)
         page.setCustomSpacing(2, after: liveTitle)
         page.setCustomSpacing(16, after: live)
         return page
@@ -407,6 +417,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glScope.isEnabled = model.gitlabConnected
         glScope.selectItem(at: min(1, max(0, model.gitlabScope)))
         glTitles.state = model.gitlabTitles ? .on : .off
+        glLinks.state = model.bubbleLinks ? .on : .off
         for (k, b) in glKinds { b.state = model.gitlabKindEnabled(k) ? .on : .off }
 
         let ids = model.skins.map(\.id)
@@ -429,6 +440,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         liveStatus.stringValue = last + model.gitlabState
         // Rows keep their space even when empty, so the window never needs to grow.
         let entries = Array(model.gitlabLog.prefix(liveRows.count))
+        liveURLs = entries.map(\.url)
         for (i, r) in liveRows.enumerated() {
             guard i < entries.count else {
                 r.time.stringValue = ""
@@ -448,7 +460,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let line = NSMutableAttributedString(string: who, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
             line.append(NSAttributedString(string: "  " + e.text, attributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]))
             r.text.attributedStringValue = line
-            r.text.toolTip = "\(e.username): \(e.kind.title), \(e.text)"
+            r.text.toolTip = "\(e.username): \(e.kind.title), \(e.text)" + (e.url.map { "\nClick to open \($0.absoluteString)" } ?? "")
             r.status.stringValue = e.status
             r.status.toolTip = e.status
             r.status.textColor = e.status.contains("played") || e.status.hasSuffix("said it") ? .systemGreen : .secondaryLabelColor
@@ -487,6 +499,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         pageChanged()
     }
 
+    @objc private func liveRowClicked(_ g: NSClickGestureRecognizer) {
+        guard let id = g.view?.identifier?.rawValue, let i = Int(id.dropFirst(5)), i < liveURLs.count,
+              let url = liveURLs[i] else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     @objc private func pageChanged() {
         desktopPage.isHidden = pageSwitch.selectedSegment != 0
         gitlabPage.isHidden = pageSwitch.selectedSegment != 1
@@ -505,6 +523,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard let model else { return }
         if sender === glEnabled { model.gitlabEnabled = sender.state == .on }
         if sender === glTitles { model.gitlabTitles = sender.state == .on }
+        if sender === glLinks { model.bubbleLinks = sender.state == .on }
         refresh()
     }
 
