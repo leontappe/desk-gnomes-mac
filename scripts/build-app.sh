@@ -16,6 +16,15 @@ VERSION="${VERSION:-0.0.0}"
 APP="build/Desk Gnomes.app"
 ARCHS=(--arch arm64 --arch x86_64)
 
+# Fail before building, not after: a missing notary profile must not leave an unnotarized zip.
+if [[ -n "${NOTARY_PROFILE:-}" ]] && ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    echo "error: notarytool profile '$NOTARY_PROFILE' not usable (xcrun notarytool store-credentials $NOTARY_PROFILE ...)" >&2
+    exit 1
+fi
+if [[ -n "${SIGN_IDENTITY:-}" && -z "${NOTARY_PROFILE:-}" ]]; then
+    echo "warning: signing without NOTARY_PROFILE: Gatekeeper will still block the app on other Macs" >&2
+fi
+
 swift build -c release "${ARCHS[@]}"
 BIN="$(swift build -c release "${ARCHS[@]}" --show-bin-path)/DeskGnomes"
 
@@ -54,10 +63,18 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
     codesign --verify --strict --verbose=2 "$APP"
     if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-        ditto -c -k --keepParent "$APP" "$ZIP"
-        xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+        SUBMIT="build/notarize-${VERSION}.zip"
+        ditto -c -k --keepParent "$APP" "$SUBMIT"
+        RESULT=$(xcrun notarytool submit "$SUBMIT" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)
+        rm -f "$SUBMIT"
+        STATUS=$(/usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' <<<"$RESULT")
+        if [[ "$STATUS" != "Accepted" ]]; then
+            echo "error: notarization status '$STATUS': $RESULT" >&2
+            echo "details: xcrun notarytool log <id> --keychain-profile $NOTARY_PROFILE" >&2
+            exit 1
+        fi
         xcrun stapler staple "$APP"
-        rm "$ZIP"
+        # The zip for users only exists once Gatekeeper accepts the stapled app.
         spctl --assess --type execute --verbose=2 "$APP"
     fi
 else
