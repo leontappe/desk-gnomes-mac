@@ -42,8 +42,15 @@ final class World {
         var segs: [Segment] = []
         for (idx, vf) in visible.enumerated() {
             let f = screens[idx]
-            let left: EndKind = screens.contains { abs($0.maxX - f.minX) < 2 && $0.maxY > vf.minY && $0.minY <= vf.minY } ? .open : .wall
-            let right: EndKind = screens.contains { abs($0.minX - f.maxX) < 2 && $0.maxY > vf.minY && $0.minY <= vf.minY } ? .open : .wall
+            // Walk over to a touching screen only if its floor is level or lower; a higher floor is a wall.
+            func neighbor(_ touches: (CGRect) -> Bool) -> EndKind {
+                for (j, g) in screens.enumerated() where j != idx && touches(g) && g.maxY > vf.minY && g.minY <= vf.minY {
+                    if visible[j].minY <= vf.minY + 1 { return .open }
+                }
+                return .wall
+            }
+            let left = neighbor { abs($0.maxX - f.minX) < 2 }
+            let right = neighbor { abs($0.minX - f.maxX) < 2 }
             segs.append(Segment(x0: vf.minX, x1: vf.maxX, y: vf.minY, wid: -(idx + 1),
                                 leftKind: left, rightKind: right, winMinX: vf.minX))
         }

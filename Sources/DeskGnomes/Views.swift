@@ -1,5 +1,10 @@
 import AppKit
 
+enum Overlay {
+    /// Keep gnome windows out of screenshots, recordings and screen sharing.
+    static var hideFromCapture = true
+}
+
 /// Borderless, transparent, non-activating panel shown on all Spaces above normal windows.
 func makeOverlayPanel(size: NSSize) -> NSPanel {
     let p = NSPanel(contentRect: NSRect(origin: .zero, size: size),
@@ -13,6 +18,7 @@ func makeOverlayPanel(size: NSSize) -> NSPanel {
     p.isReleasedWhenClosed = false
     p.hidesOnDeactivate = false
     p.becomesKeyOnlyIfNeeded = true
+    p.sharingType = Overlay.hideFromCapture ? .none : .readOnly
     return p
 }
 
@@ -66,7 +72,7 @@ final class Bubble {
         (panel.contentView as? BubbleView)?.tailX = centerX - x
     }
 
-    func close() { panel.orderOut(nil) }
+    func close() { panel.close() }
 }
 
 private final class BubbleView: NSView {
@@ -132,10 +138,10 @@ final class Ball {
     }
 
     /// Returns false when the ball is gone.
-    func tick(_ dt: CGFloat, world: World) -> Bool {
+    func tick(_ dt: CGFloat, world: World, gravity: CGFloat) -> Bool {
         if let f = fade {
             let nf = f - Double(dt)
-            if nf <= 0 { panel.orderOut(nil); return false }
+            if nf <= 0 { panel.close(); return false }
             fade = nf
             panel.alphaValue = CGFloat(nf)
             return true
@@ -152,7 +158,7 @@ final class Ball {
             if world.surface(at: x, y: y) == nil { grounded = false }
             if remaining <= 0 { fade = 1.2 }
         } else {
-            vy -= 1600 * dt
+            vy -= 1600 * gravity * dt
             let ny = y + vy * dt
             x += vx * dt
             if let s = world.landing(x: x, from: y, to: ny) {
@@ -162,7 +168,7 @@ final class Ball {
             } else {
                 y = ny
             }
-            if y < world.lowestFloor - 50 { panel.orderOut(nil); return false }
+            if y < world.lowestFloor - 50 { panel.close(); return false }
         }
         place()
         return true
@@ -172,7 +178,7 @@ final class Ball {
         panel.setFrameOrigin(NSPoint(x: round(x - r), y: round(y)))
     }
 
-    func close() { panel.orderOut(nil) }
+    func close() { panel.close() }
 }
 
 private final class BallView: NSView {

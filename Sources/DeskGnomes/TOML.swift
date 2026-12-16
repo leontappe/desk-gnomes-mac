@@ -17,22 +17,23 @@ indirect enum TOMLValue {
     var int: Int? {
         switch self {
         case .int(let i): return i
-        case .double(let d): return Int(d)
+        case .double(let d): return d.isFinite ? Int(exactly: d.rounded()) : nil
         default: return nil
         }
     }
     var double: Double? {
         switch self {
         case .int(let i): return Double(i)
-        case .double(let d): return d
+        case .double(let d): return d.isFinite ? d : nil
         default: return nil
         }
     }
     subscript(key: String) -> TOMLValue? { table?[key] }
 }
 
-struct TOMLError: Error, CustomStringConvertible {
+struct TOMLError: LocalizedError, CustomStringConvertible {
     let description: String
+    var errorDescription: String? { description }
 }
 
 struct TOMLParser {

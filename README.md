@@ -3,8 +3,9 @@
 A native macOS app for [desk-gnomes](https://gitlab.mittwald.it/jkuettner/desk-gnomes-mittwald)
 character packs: small pixel characters live on your desktop. They walk along the bottom of the screen
 and over the tops of your windows, ride along when you move a window, climb up the screen edges, hang
-from the menu bar and fall back down. They also play their actions (smoke, laptop, guitar, Bosseln, …)
-and now and then say something. You can drag them around and throw them.
+from the menu bar and fall back down. They play their actions (smoke, laptop, guitar, Bosseln, …), say
+things, wave at each other when they meet and take turns: one leaves, the next one drops in. You can
+drag them around and throw them.
 
 The app reads the same pack format as desk-gnomes (`pack.toml`, `actions.toml`, `sayings.toml`,
 `skins/<name>/skin.toml` + `sheet.png`) from the same place, `~/.config/desk-gnomes/packs/`. It has no
@@ -13,72 +14,92 @@ character art of its own.
 ## Install (no terminal needed)
 
 1. Download `DeskGnomes-<version>.zip` from the
-   [latest release](https://gitlab.mittwald.it/ltappe/desk-gnomes-mac/-/releases) and double-click it.
-2. Drag **Desk Gnomes** into your **Applications** folder.
-3. Open it. The app is not notarized by Apple, so macOS refuses the first start:
-   - Click **Done** in the warning.
-   - Open **System Settings → Privacy & Security**, scroll down to
-     *“Desk Gnomes” was blocked to protect your Mac* and click **Open Anyway**, then confirm.
-   - You only need to do this once.
+   [latest release](https://gitlab.mittwald.it/ltappe/desk-gnomes-mac/-/releases). Safari unpacks it
+   for you; otherwise double-click the zip.
+2. Drag **Desk Gnomes** into your **Applications** folder and open it from there.
+3. If macOS says it cannot check the app for malware (releases that are not notarized):
+   click **Done**, open **System Settings → Privacy & Security**, scroll down to
+   *“Desk Gnomes” was blocked* and click **Open Anyway**. Only needed once.
 4. Download the character pack: on
    [desk-gnomes-mittwald](https://gitlab.mittwald.it/jkuettner/desk-gnomes-mittwald) click
    **Code → Download source code → zip**
    ([direct link](https://gitlab.mittwald.it/jkuettner/desk-gnomes-mittwald/-/archive/master/desk-gnomes-mittwald-master.zip)).
-5. On first start the app asks for a pack: click **Install Pack…** and choose the downloaded `.zip`.
+5. The app welcomes you and asks for the pack: click **Install Pack…** and choose the download
+   (the `.zip`, or the folder if Safari unpacked it).
 
-The app lives in the menu bar (the waving figure icon). It has no Dock icon.
+The app lives in the menu bar (the waving figure) and has no Dock icon. Opening the app again, for
+example from Launchpad or Spotlight, shows the settings window. That also helps when the menu bar is
+too full to show the icon.
 
-## Menu bar
+## Settings
 
-| Item | What it does |
+| Setting | What it does |
 |---|---|
-| Characters | Tick who is on the desktop; Show All, Random 5, Hide All |
-| Play Action | All gnomes play an action now |
-| Say Something | A random gnome says one of its sayings |
-| Speech Bubbles | Sayings on/off |
-| Click Through Gnomes | Gnomes ignore the mouse, so they never get in the way of clicks |
-| Pause and Hide | Hide all gnomes until you untick it |
-| Install Character Pack… | Install a pack folder or `.zip`; installing again updates it |
-| Show Packs Folder | Opens `~/.config/desk-gnomes/packs` |
-| Open at Login | Start automatically (the app must be in Applications) |
+| The cast | Click characters to add or remove them. A green dot marks who is on the desktop right now |
+| On screen at once | How many of the cast are out at the same time |
+| Swap someone every | One gnome waves goodbye and the next one from the cast drops in (Never … 1 hour) |
+| Size | Small, Normal, Large, Huge |
+| Liveliness | Calm (lots of sitting about), Normal, Hyper (fast and busy) |
+| Chattiness | How often speech bubbles appear: Silent, Rarely, Normal, Chatty |
+| Gravity | Moon, Earth or Jupiter, for throwing gnomes around |
+| Wave and chat when they meet | Gnomes standing next to each other greet each other |
+| Beer o’clock on Friday afternoons | From 15:00 on Fridays, beer is much more popular |
+| Click through gnomes | Gnomes ignore the mouse and never get in the way of clicks |
+| Hide in screenshots and screen sharing | Keeps gnomes out of captures; not every app respects this, so use *Pause and Hide* before presenting |
+| Open at login | Start automatically (the app must be in Applications) |
 
-With the mouse: click a gnome to make it talk (or wave), drag it to pick it up, let go while moving to throw it.
+The menu bar icon has the quick actions: **Bring On Stage** (call a character out now; again to send it
+off), **Swap Someone Now**, **Everybody…** (all gnomes play an action, e.g. Dance), **Say Something**,
+**Click Through Gnomes** and **Pause and Hide** (⌘H while the menu is open).
+
+With the mouse: click a gnome to make it talk (or wave), drag it to pick it up, let go while moving
+to throw it.
 
 ## Behaviour
 
 - Standing surfaces are the bottom of each screen (above the Dock) and the visible top edges of other
-  apps' windows. Window positions are read with `CGWindowListCopyWindowInfo`, which needs no extra
-  permission.
+  apps' windows. Window positions come from `CGWindowListCopyWindowInfo`, which needs no permission.
 - At the end of a window top a gnome walks off and falls, peeks over the edge (`when = "edge"`
   actions) or turns around. Where another window covers the edge it turns around.
-- At a screen edge it may climb up (`climb`), hang below the menu bar (`hang`) and drop.
-  Where a neighbouring screen continues at floor height, gnomes walk over and drop to its floor.
-- Actions: an extra is picked by its `weight` in `skin.toml`; that is what `[cast]` in `actions.toml`
-  turns into. `when = "idle"` extras play while standing, `when = "walk"` while walking. Side-view
-  actions (`view = "side"` in `actions.toml`) are mirrored when the gnome faces left. A `prop` of kind
-  `ball` rolls off at its release frame.
-- Sayings from `sayings.toml` (`all` + the character's list) appear every one to three minutes.
+- At a screen edge it may climb up (`climb`), hang below the menu bar (`hang`) and drop. Where a
+  neighbouring screen continues at the same or a lower floor, gnomes walk over.
+- An extra is picked by its `weight` in `skin.toml`, which is what `[cast]` in `actions.toml` sets.
+  `when = "idle"` extras play while standing, `when = "walk"` while walking. Side-view actions
+  (`view = "side"` in `actions.toml`) are mirrored when the gnome faces left. A `prop` of kind `ball`
+  rolls off at its release frame.
+- Sayings come from `sayings.toml` (`all` plus the character's own list).
 - `packs = [...]` in `~/.config/desk-gnomes/config.toml` limits the loaded packs, as in desk-gnomes.
+- Installing a pack checks its name (it becomes a folder name), refuses symbolic links and replaces an
+  installed pack of the same name only after the new copy is complete.
 
 ## Command line
 
 ```sh
-DeskGnomes --pack ~/src/desk-gnomes-mittwald --count 8   # load a pack folder directly, show 8 characters
+DeskGnomes --pack ~/src/desk-gnomes-mittwald --count 8   # load a pack folder directly, 8 on screen
 DeskGnomes --extra bosseln                               # everyone plays an action once landed
 DeskGnomes --install-pack ~/Downloads/pack.zip           # install a pack and exit
 DESK_GNOMES_DEBUG=1 DeskGnomes                           # print gnome states every 2 s
+DESK_GNOMES_SNAPSHOT=/tmp/settings.png DeskGnomes        # render the settings window to a PNG
 ```
 
 The binary inside the app is `/Applications/Desk Gnomes.app/Contents/MacOS/DeskGnomes`.
 
-## Build
+## Build and release
 
-Requires Xcode (or the Command Line Tools) with Swift 5.9+; runs on macOS 13 or later.
+Requires Xcode (or the Command Line Tools) with Swift 5.9+; the app runs on macOS 13 or later.
 
 ```sh
 swift run DeskGnomes --pack /path/to/pack     # debug run
-scripts/build-app.sh 0.2.0                    # build/Desk Gnomes.app + build/DeskGnomes-0.2.0.zip (universal, ad-hoc signed)
+scripts/build-app.sh 0.2.0                    # build/Desk Gnomes.app + build/DeskGnomes-0.2.0.zip (universal)
 ```
 
-Releasing: tag `vX.Y.Z`, run `scripts/build-app.sh X.Y.Z`, then
-`glab release create vX.Y.Z build/DeskGnomes-X.Y.Z.zip`.
+Without further setup the app is ad-hoc signed. With a Developer ID Application certificate it can be
+signed and notarized, so users get no Gatekeeper warning:
+
+```sh
+xcrun notarytool store-credentials desk-gnomes --apple-id <apple-id> --team-id <TEAMID>   # once
+SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" NOTARY_PROFILE=desk-gnomes \
+  scripts/build-app.sh 0.2.0
+```
+
+Release: tag `vX.Y.Z`, build, then `glab release create vX.Y.Z build/DeskGnomes-X.Y.Z.zip`.

@@ -1,12 +1,18 @@
 import AppKit
 
 protocol GnomeHost: AnyObject {
-    var sayingsEnabled: Bool { get }
+    /// Seconds between two sayings of one gnome, or nil for silence.
+    var sayingInterval: ClosedRange<Double>? { get }
+    /// 0.5 calm, 1 normal, 2 hyper.
+    var liveliness: Double { get }
+    var gravity: CGFloat { get }
+    /// Weight of an extra for random picks (settings may boost some actions).
+    func weight(of extra: Extra) -> Double
     func spawnBall(_ ball: Ball)
 }
 
 final class Gnome {
-    enum Mode { case idle, walk, sit, extra, fall, drag, land, climb, hang }
+    enum Mode { case idle, walk, sit, extra, fall, drag, land, climb, hang, leaving }
 
     let skin: Skin
     private unowned let world: World
@@ -38,6 +44,9 @@ final class Gnome {
     private var extra: Extra?
     private var propFired = false
     private var sayingIn = Double.random(in: 15...90)
+    private var fadeOut: Double?
+    /// True once the gnome has left the stage and its windows are gone.
+    private(set) var isGone = false
 
     // Mouse.
     private var downAt: CGPoint?
@@ -49,25 +58,32 @@ final class Gnome {
     private let view: SpriteView
     private var bubble: Bubble?
 
-    private var px: CGFloat { skin.scale }
+    private let px: CGFloat
     private var w: CGFloat { CGFloat(skin.frameW) * px }
     private var h: CGFloat { CGFloat(skin.frameH) * px }
     private var halfBody: CGFloat { 7 * px }
     private var footOffset: CGFloat { (CGFloat(skin.frameH) - 1 - skin.anchorY) * px }
-    private var walkSpeed: CGFloat { 20 * px }
+    private var lively: Double { host?.liveliness ?? 1 }
+    private var walkSpeed: CGFloat { 20 * px * CGFloat(lively > 1 ? 1.5 : lively < 1 ? 0.75 : 1) }
     private var climbSpeed: CGFloat { 14 * px }
 
     var debugDescription: String { "\(skin.name) \(mode) x=\(Int(x)) y=\(Int(y)) wid=\(supportWID ?? 0) row=\(row)" }
 
     var isGrounded: Bool { [.idle, .walk, .sit, .extra, .land].contains(mode) }
+    var isLeaving: Bool { mode == .leaving || isGone }
+    var feet: CGPoint { CGPoint(x: x, y: y) }
+    var standsOn: Int? { isGrounded ? supportWID : nil }
+    /// Free for a spontaneous interaction (not busy with an action, not in the air).
+    var isAvailable: Bool { mode == .idle || mode == .walk || mode == .sit }
 
-    init(skin: Skin, world: World, host: GnomeHost, at p: CGPoint) {
+    init(skin: Skin, world: World, host: GnomeHost, at p: CGPoint, sizeFactor: CGFloat) {
         self.skin = skin
         self.world = world
         self.host = host
+        px = max(1, (skin.scale * sizeFactor).rounded())
         x = p.x
         y = p.y
-        let size = NSSize(width: CGFloat(skin.frameW) * skin.scale, height: CGFloat(skin.frameH) * skin.scale)
+        let size = NSSize(width: CGFloat(skin.frameW) * px, height: CGFloat(skin.frameH) * px)
         panel = makeOverlayPanel(size: size)
         view = SpriteView(frame: NSRect(origin: .zero, size: size))
         panel.contentView = view
@@ -79,7 +95,38 @@ final class Gnome {
 
     func close() {
         bubble?.close()
-        panel.orderOut(nil)
+        bubble = nil
+        panel.close()
+        isGone = true
+    }
+
+    /// Leave the desktop: wave goodbye if standing, then fade out.
+    func leave() {
+        guard !isLeaving else { return }
+        let wasGrounded = isGrounded
+        mode = .leaving
+        extra = nil
+        bubble?.close()
+        bubble = nil
+        view.mirrored = false
+        if wasGrounded, let wave = skin.extras["wave"] {
+            play(row: wave.row, frames: wave.sequence(), ms: wave.ms, loop: false) { [weak self] in self?.fadeOut = 0.6 }
+        } else {
+            fadeOut = 0.6
+        }
+    }
+
+    /// Turn towards another gnome and wave, maybe say something.
+    func greet(towards otherX: CGFloat, talk: Bool) {
+        guard isAvailable else { return }
+        dir = otherX >= x ? 1 : -1
+        if let wave = skin.extras["wave"] { startExtra(wave) }
+        if talk { say() }
+    }
+
+    func applyCaptureSetting() {
+        panel.sharingType = Overlay.hideFromCapture ? .none : .readOnly
+        bubble?.panel.sharingType = panel.sharingType
     }
 
     func setVisible(_ visible: Bool) {
@@ -143,7 +190,7 @@ final class Gnome {
         mode = .idle
         extra = nil
         view.mirrored = false
-        modeTime = Double.random(in: 2...6)
+        modeTime = Double.random(in: 2...6) / lively
         playAnim("idle")
     }
 
@@ -160,7 +207,7 @@ final class Gnome {
     private func startSit() {
         mode = .sit
         view.mirrored = false
-        modeTime = Double.random(in: 6...20)
+        modeTime = Double.random(in: 6...20) / lively
         playAnim("sit")
     }
 
@@ -238,16 +285,24 @@ final class Gnome {
     }
 
     private func extras(when: String) -> [Extra] {
-        skin.extras.values.filter { $0.when == when && $0.weight > 0 }.sorted { $0.name < $1.name }
+        skin.extras.values.compactMap { e -> Extra? in
+            guard e.when == when else { return nil }
+            let w = host?.weight(of: e) ?? e.weight
+            guard w > 0 else { return nil }
+            return Extra(name: e.name, row: e.row, frames: e.frames, ms: e.ms, intro: e.intro, outro: e.outro,
+                         loops: e.loops, weight: w, when: e.when, sideView: e.sideView, prop: e.prop)
+        }.sorted { $0.name < $1.name }
     }
 
     private func decide() {
         let r = Double.random(in: 0..<1)
-        if r < 0.45 {
+        // Calm gnomes sit and potter about, hyper ones walk and act all the time.
+        let (walk, act, sit) = lively < 1 ? (0.30, 0.50, 0.75) : lively > 1 ? (0.50, 0.88, 0.90) : (0.45, 0.70, 0.80)
+        if r < walk {
             startWalk(Bool.random() ? 1 : -1)
-        } else if r < 0.70, let e = pickWeighted(extras(when: "idle")) {
+        } else if r < act, let e = pickWeighted(extras(when: "idle")) {
             startExtra(e)
-        } else if r < 0.80, skin.anims["sit"] != nil {
+        } else if r < sit, skin.anims["sit"] != nil {
             startSit()
         } else {
             startIdle()
@@ -263,9 +318,17 @@ final class Gnome {
     // MARK: Tick
 
     func tick(_ dt: Double) {
+        guard !isGone else { return }
         advance(dt)
         let fdt = CGFloat(dt)
         switch mode {
+        case .leaving:
+            if let f = fadeOut {
+                let nf = f - dt
+                if nf <= 0 { close(); return }
+                fadeOut = nf
+                panel.alphaValue = CGFloat(nf / 0.6)
+            }
         case .idle, .sit:
             guard ride() else { startFall(vx: 0, vy: 0); break }
             modeTime -= dt
@@ -390,7 +453,7 @@ final class Gnome {
     }
 
     private func updateFall(_ dt: CGFloat) {
-        vy = max(vy - 1600 * dt, -1800)
+        vy = max(vy - 1600 * (host?.gravity ?? 1) * dt, -1800)
         var nx = x + vx * dt
         var ny = y + vy * dt
         let vf = world.visibleFrame(at: CGPoint(x: nx, y: ny + h / 2))
@@ -401,6 +464,12 @@ final class Gnome {
         if vy <= 0, let s = world.landing(x: nx, from: y, to: ny) {
             x = nx
             land(on: s)
+            return
+        }
+        // Dropped below the floor (e.g. onto the Dock): stand on the floor of that screen.
+        if vy <= 0, ny < vf.minY, let floor = world.surface(at: nx, y: vf.minY) {
+            x = nx
+            land(on: floor)
             return
         }
         x = nx
@@ -423,7 +492,7 @@ final class Gnome {
             if b.remaining <= 0 { b.close(); bubble = nil }
             return
         }
-        guard host?.sayingsEnabled ?? false, !skin.sayings.isEmpty, isGrounded else { return }
+        guard host?.sayingInterval != nil, !skin.sayings.isEmpty, isGrounded else { return }
         sayingIn -= dt
         if sayingIn <= 0 {
             say()
@@ -431,11 +500,11 @@ final class Gnome {
     }
 
     func say(_ text: String? = nil) {
-        guard let t = text ?? skin.sayings.randomElement() else { return }
+        guard panel.isVisible, !isLeaving, let t = text ?? skin.sayings.randomElement() else { return }
         bubble?.close()
         let b = Bubble(text: t, seconds: 4 + Double(t.count) * 0.05)
         bubble = b
-        sayingIn = Double.random(in: 45...180)
+        sayingIn = Double.random(in: host?.sayingInterval ?? 45...180)
         place()
         b.panel.orderFrontRegardless()
     }
@@ -454,6 +523,7 @@ final class Gnome {
     // MARK: Mouse
 
     func mouseDown() {
+        guard !isLeaving else { return }
         let m = NSEvent.mouseLocation
         downAt = m
         grab = CGPoint(x: m.x - x, y: m.y - y)
@@ -462,6 +532,7 @@ final class Gnome {
     }
 
     func mouseDragged() {
+        guard !isLeaving, downAt != nil else { return }
         let m = NSEvent.mouseLocation
         if !dragging {
             guard let d = downAt, hypot(m.x - d.x, m.y - d.y) > 3 else { return }
@@ -482,15 +553,20 @@ final class Gnome {
 
     func mouseUp() {
         defer { downAt = nil; dragging = false }
+        guard !isLeaving, downAt != nil else { return }
         guard dragging else {
-            // A click: say something, or wave.
-            if !skin.sayings.isEmpty {
+            // A click: say something (unless silenced), or wave.
+            if host?.sayingInterval != nil, !skin.sayings.isEmpty {
                 say()
             } else if isGrounded, let wave = skin.extras["wave"] {
                 startExtra(wave)
             }
             return
         }
+        // Throw speed from the last 0.1 s of movement; holding still before letting go means no throw.
+        let now = CACurrentMediaTime()
+        samples.append((now, NSEvent.mouseLocation))
+        samples.removeAll { now - $0.t > 0.1 }
         var v = CGPoint.zero
         if let a = samples.first, let b = samples.last, b.t - a.t > 0.01 {
             v = CGPoint(x: (b.p.x - a.p.x) / CGFloat(b.t - a.t), y: (b.p.y - a.p.y) / CGFloat(b.t - a.t))

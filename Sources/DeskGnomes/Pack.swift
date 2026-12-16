@@ -33,7 +33,9 @@ struct Extra {
 
     /// Frame indices to play: intro once, loop part repeated, outro once.
     func sequence() -> [Int] {
-        let outroStart = max(intro, frames - outro)
+        let frames = max(1, frames)
+        let intro = min(max(0, intro), frames)
+        let outroStart = min(frames, max(intro, frames - max(0, outro)))
         let loopFrames = Array(intro..<outroStart)
         let n = Int.random(in: loops)
         var out = Array(0..<intro)
@@ -47,6 +49,8 @@ final class Skin {
     let pack: String
     let name: String
     var id: String { "\(pack)/\(name)" }
+    /// Name for menus and labels: "benny" → "Benny"; names with capitals stay as they are.
+    var displayName: String { name == name.lowercased() ? name.prefix(1).uppercased() + name.dropFirst() : name }
     let frameW: Int
     let frameH: Int
     let anchorX: CGFloat
@@ -67,12 +71,12 @@ final class Skin {
         sheet = img
         self.pack = pack
         name = toml["name"]?.string ?? dir.lastPathComponent
-        frameW = toml["frame_width"]?.int ?? 32
-        frameH = toml["frame_height"]?.int ?? 32
+        frameW = max(1, toml["frame_width"]?.int ?? 32)
+        frameH = max(1, toml["frame_height"]?.int ?? 32)
         let anchor = toml["anchor"]?.array?.compactMap(\.double) ?? []
         anchorX = CGFloat(anchor.count > 0 ? anchor[0] : Double(frameW) / 2)
         anchorY = CGFloat(anchor.count > 1 ? anchor[1] : Double(frameH - 1))
-        scale = CGFloat(toml["scale"]?.double ?? 2)
+        scale = CGFloat(min(8, max(1, toml["scale"]?.double ?? 2)))
         self.sayings = sayings(name)
 
         let maxFrames = img.width / frameW
@@ -84,18 +88,19 @@ final class Skin {
             guard let row = v["row"]?.int else { continue }
             let loops: ClosedRange<Int>
             if let a = v["loops"]?.array?.compactMap(\.int), a.count == 2 {
-                loops = min(a[0], a[1])...max(a[0], a[1])
+                loops = max(1, min(a[0], a[1]))...max(1, a[0], a[1])
             } else {
-                let n = v["loops"]?.int ?? 1
+                let n = max(1, v["loops"]?.int ?? 1)
                 loops = n...n
             }
             var prop: Prop?
             if let p = v["prop"]?.table {
-                let d = p["distance"]?.array?.compactMap(\.double) ?? [250, 450]
+                let d = (p["distance"]?.array?.compactMap(\.double) ?? [250, 450]).map { min(5000, max(0, $0)) }
+                let lo = d.first ?? 250, hi = d.last ?? 450
                 prop = Prop(kind: p["kind"]?.string ?? "ball",
                             frame: p["frame"]?.int ?? 0,
-                            distance: min(d.first ?? 250, d.last ?? 450)...max(d.first ?? 250, d.last ?? 450),
-                            speed: p["speed"]?.double ?? 160)
+                            distance: min(lo, hi)...max(lo, hi),
+                            speed: min(2000, max(10, p["speed"]?.double ?? 160)))
             }
             let when = v["when"]?.string ?? "idle"
             extras[k] = Extra(name: k, row: row,
@@ -148,7 +153,7 @@ enum PackLoader {
         return nil
     }
 
-    static func packDirs(extra: [URL]) -> [URL] {
+    private static func packDirs(extra: [URL]) -> [URL] {
         let fm = FileManager.default
         var dirs = (try? fm.contentsOfDirectory(at: packsDir, includingPropertiesForKeys: nil))?
             .filter { isPack($0) }
@@ -171,11 +176,16 @@ enum PackLoader {
         let enabled = enabledPacks()
         var skins: [Skin] = []
         var errors: [String] = []
-        for dir in packDirs(extra: extra) {
+        var seen: Set<String> = []
+        // --pack folders first, so a folder given on the command line wins over an installed copy.
+        for dir in extra + packDirs(extra: []) {
             let name = packName(dir)
             if let enabled, !enabled.contains(name), !extra.contains(dir) { continue }
             let r = load(pack: dir, name: name)
-            skins += r.skins
+            for s in r.skins where !seen.contains(s.id) {
+                seen.insert(s.id)
+                skins.append(s)
+            }
             errors += r.errors
         }
         return (skins, errors)
@@ -233,15 +243,48 @@ enum PackLoader {
             guard p.terminationStatus == 0 else { throw TOMLError(description: "could not unpack \(source.lastPathComponent)") }
             dir = t
         }
+        let packsRoot = packsDir.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        if source.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(packsRoot) {
+            throw TOMLError(description: "this pack is already installed. To update it, choose the newly downloaded copy instead.")
+        }
         guard let packDir = findPack(in: dir, depth: 3) else {
             throw TOMLError(description: "\(source.lastPathComponent) contains no desk-gnomes pack (no skins folder)")
         }
+        if let e = fm.enumerator(at: packDir, includingPropertiesForKeys: [.isSymbolicLinkKey]) {
+            for case let u as URL in e where (try? u.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
+                throw TOMLError(description: "the pack contains a symbolic link (\(u.lastPathComponent)); refusing to install it")
+            }
+        }
         let name = packName(packDir)
+        guard isSafeName(name) else {
+            throw TOMLError(description: "the pack name “\(name)” may only contain letters, digits, “.”, “_” and “-”")
+        }
         try fm.createDirectory(at: packsDir, withIntermediateDirectories: true)
-        let dest = packsDir.appendingPathComponent(name)
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-        try fm.copyItem(at: packDir, to: dest)
+        let dest = packsDir.appendingPathComponent(name, isDirectory: true)
+        guard dest.standardizedFileURL.deletingLastPathComponent().path == packsDir.standardizedFileURL.path else {
+            throw TOMLError(description: "invalid pack name “\(name)”")
+        }
+        // Copy next to the target first, so a failed copy never leaves the old pack deleted.
+        let staging = packsDir.appendingPathComponent(".installing-\(UUID().uuidString)", isDirectory: true)
+        try fm.copyItem(at: packDir, to: staging)
+        do {
+            if fm.fileExists(atPath: dest.path) {
+                _ = try fm.replaceItemAt(dest, withItemAt: staging)
+            } else {
+                try fm.moveItem(at: staging, to: dest)
+            }
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
         return name
+    }
+
+    /// Pack names become folder names under packsDir: no path separators, no "." or "..".
+    static func isSafeName(_ name: String) -> Bool {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        return !name.isEmpty && name.count <= 64 && name != "." && name != ".."
+            && !name.hasPrefix(".") && name.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
     private static func findPack(in dir: URL, depth: Int) -> URL? {

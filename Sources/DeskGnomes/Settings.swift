@@ -1,0 +1,404 @@
+import AppKit
+
+/// What the settings window reads and changes; implemented by AppDelegate.
+protocol SettingsModel: AnyObject {
+    var skins: [Skin] { get }
+    var activeIDs: [String] { get set }
+    var onStageIDs: Set<String> { get }
+    var onScreen: Int { get set }
+    var rotateMinutes: Double { get set }
+    var sizeFactor: CGFloat { get set }
+    var chattiness: Int { get set }
+    var livelinessLevel: Int { get set }
+    var gravityLevel: Int { get set }
+    var greetings: Bool { get set }
+    var fridayBeer: Bool { get set }
+    var clickThrough: Bool { get set }
+    var hideFromCapture: Bool { get set }
+    var openAtLogin: Bool { get }
+    var canOpenAtLogin: Bool { get }
+    func setOpenAtLogin(_ on: Bool)
+    func installPack()
+    func openPacksFolder()
+    func reloadPacks()
+}
+
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    private weak var model: SettingsModel?
+    private let grid = NSGridView()
+    private var cells: [CharacterCell] = []
+    private let countLabel = NSTextField(labelWithString: "")
+    private let countSlider = NSSlider(value: 5, minValue: 1, maxValue: 19, target: nil, action: nil)
+    private let countValue = NSTextField(labelWithString: "5")
+    private let rotatePopup = NSPopUpButton()
+    private let sizePopup = NSPopUpButton()
+    private let livelyPopup = NSPopUpButton()
+    private let chatPopup = NSPopUpButton()
+    private let gravityPopup = NSPopUpButton()
+    private let greetings = NSButton(checkboxWithTitle: "Wave and chat when they meet", target: nil, action: nil)
+    private let beer = NSButton(checkboxWithTitle: "Beer o’clock on Friday afternoons 🍺", target: nil, action: nil)
+    private let clickThrough = NSButton(checkboxWithTitle: "Click through gnomes", target: nil, action: nil)
+    private let hideCapture = NSButton(checkboxWithTitle: "Hide in screenshots and screen sharing", target: nil, action: nil)
+    private let login = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
+    private let loginHint = NSTextField(wrappingLabelWithString: "Move Desk Gnomes to the Applications folder to use this.")
+    private let emptyHint = NSTextField(wrappingLabelWithString: "No character pack installed yet. Download one, e.g. the mittwald pack from GitLab as .zip, and install it with the button below.")
+    static let sizes: [(String, CGFloat)] = [("Small", 0.5), ("Normal", 1), ("Large", 1.5), ("Huge", 2)]
+    static let rotations: [(String, Double)] = [("Never", 0), ("2 minutes", 2), ("5 minutes", 5), ("10 minutes", 10),
+                                                 ("30 minutes", 30), ("hour", 60)]
+
+    init(model: SettingsModel) {
+        self.model = model
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520),
+                         styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: true)
+        w.title = "Desk Gnomes"
+        w.isReleasedWhenClosed = false
+        super.init(window: w)
+        w.delegate = self
+        build()
+        refresh()
+        w.center()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show() {
+        refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func build() {
+        guard let content = window?.contentView else { return }
+
+        let intro = NSTextField(wrappingLabelWithString: "Desk Gnomes runs in the menu bar (the waving figure). Open the app again to get back to this window.")
+        intro.textColor = .secondaryLabelColor
+
+        let charsTitle = sectionTitle("The cast: who takes turns on your desktop")
+        let charsHint = NSTextField(labelWithString: "Click to add or remove. The green dot marks who is out right now.")
+        charsHint.textColor = .secondaryLabelColor
+        charsHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        grid.rowSpacing = 6
+        grid.columnSpacing = 6
+        let all = button("All", #selector(selectAllCharacters))
+        let none = button("None", #selector(selectNone))
+        let random = button("Random 5", #selector(selectRandom))
+        countLabel.textColor = .secondaryLabelColor
+        let charButtons = NSStackView(views: [all, none, random, countLabel])
+        charButtons.spacing = 8
+
+        let optTitle = sectionTitle("Options")
+        countSlider.target = self
+        countSlider.action = #selector(countChanged)
+        countSlider.isContinuous = true
+        countSlider.widthAnchor.constraint(equalToConstant: 150).isActive = true
+        countValue.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let countRow = NSStackView(views: [countSlider, countValue])
+        countRow.spacing = 8
+        fill(rotatePopup, Self.rotations.map { $0.0 == "hour" ? "1 hour" : $0.0 })
+        fill(sizePopup, Self.sizes.map(\.0))
+        fill(livelyPopup, ["Calm 😴", "Normal", "Hyper ⚡️"])
+        fill(chatPopup, ["Silent", "Rarely", "Normal", "Chatty 💬"])
+        fill(gravityPopup, ["Moon 🌙", "Earth 🌍", "Jupiter 🪐"])
+        let form = NSGridView(views: [
+            [label("On screen at once:"), countRow],
+            [label("Swap someone every:"), rotatePopup],
+            [label("Size:"), sizePopup],
+            [label("Liveliness:"), livelyPopup],
+            [label("Chattiness:"), chatPopup],
+            [label("Gravity:"), gravityPopup],
+        ])
+        form.rowSpacing = 8
+        form.columnSpacing = 8
+        form.column(at: 0).xPlacement = .trailing
+        form.rowAlignment = .firstBaseline
+        for b in [greetings, beer, clickThrough, hideCapture, login] {
+            b.target = self
+            b.action = #selector(optionChanged(_:))
+        }
+        let captureHint = NSTextField(wrappingLabelWithString: "Not every app respects this: use “Pause and Hide” in the menu bar before presenting.")
+        captureHint.textColor = .secondaryLabelColor
+        captureHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        loginHint.textColor = .secondaryLabelColor
+        loginHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        emptyHint.textColor = .secondaryLabelColor
+
+        let packTitle = sectionTitle("Character packs")
+        let packButtons = NSStackView(views: [
+            button("Install Pack…", #selector(install)),
+            button("Show Packs Folder", #selector(showFolder)),
+            button("Reload", #selector(reload)),
+        ])
+        packButtons.spacing = 8
+
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        let footer = NSStackView(views: [
+            NSTextField(labelWithString: "Version \(version)"),
+            linkButton("Releases and updates", AppDelegate.releasesURL),
+        ])
+        footer.spacing = 12
+        (footer.views.first as? NSTextField)?.textColor = .secondaryLabelColor
+
+        let checks = NSStackView(views: [greetings, beer, clickThrough, hideCapture, captureHint, login, loginHint])
+        checks.orientation = .vertical
+        checks.alignment = .leading
+        checks.spacing = 8
+        checks.setCustomSpacing(2, after: hideCapture)
+        checks.setCustomSpacing(2, after: login)
+        let options = NSStackView(views: [form, checks])
+        options.alignment = .top
+        options.spacing = 24
+
+        let stack = NSStackView(views: [
+            intro,
+            charsTitle, charsHint, emptyHint, grid, charButtons,
+            optTitle, options,
+            packTitle, packButtons,
+            footer,
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.setCustomSpacing(14, after: intro)
+        stack.setCustomSpacing(16, after: charButtons)
+        stack.setCustomSpacing(2, after: charsTitle)
+        stack.setCustomSpacing(18, after: options)
+        stack.setCustomSpacing(18, after: packButtons)
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            intro.widthAnchor.constraint(equalToConstant: 640),
+            captureHint.widthAnchor.constraint(equalToConstant: 270),
+            loginHint.widthAnchor.constraint(equalToConstant: 270),
+            emptyHint.widthAnchor.constraint(equalToConstant: 640),
+        ])
+    }
+
+    /// Rebuild the character grid and option states from the model.
+    func refresh() {
+        guard let model else { return }
+        let ids = model.skins.map(\.id)
+        if ids != cells.map(\.id) { rebuildGrid(model.skins) }
+        let active = Set(model.activeIDs)
+        let onStage = model.onStageIDs
+        for c in cells {
+            c.selected = active.contains(c.id)
+            c.onStage = onStage.contains(c.id)
+        }
+        let castCount = active.intersection(ids).count
+        countLabel.stringValue = model.skins.isEmpty ? "" : "\(castCount) of \(ids.count) in the cast"
+        emptyHint.isHidden = !model.skins.isEmpty
+        grid.isHidden = model.skins.isEmpty
+        countSlider.maxValue = Double(max(2, ids.count))
+        countSlider.numberOfTickMarks = 0
+        countSlider.integerValue = model.onScreen
+        updateCountLabel(model.onScreen, cast: castCount)
+        rotatePopup.selectItem(at: Self.rotations.firstIndex { $0.1 == model.rotateMinutes } ?? 3)
+        rotatePopup.isEnabled = castCount > model.onScreen
+        sizePopup.selectItem(at: Self.sizes.firstIndex { abs($0.1 - model.sizeFactor) < 0.01 } ?? 1)
+        livelyPopup.selectItem(at: min(2, max(0, model.livelinessLevel)))
+        chatPopup.selectItem(at: min(3, max(0, model.chattiness)))
+        gravityPopup.selectItem(at: min(2, max(0, model.gravityLevel)))
+        greetings.state = model.greetings ? .on : .off
+        beer.state = model.fridayBeer ? .on : .off
+        clickThrough.state = model.clickThrough ? .on : .off
+        hideCapture.state = model.hideFromCapture ? .on : .off
+        login.state = model.openAtLogin ? .on : .off
+        login.isEnabled = model.canOpenAtLogin
+        loginHint.isHidden = model.canOpenAtLogin
+        window?.layoutIfNeeded()
+        if let w = window, let size = w.contentView?.fittingSize {
+            var f = w.frame
+            let newH = w.frameRect(forContentRect: NSRect(origin: .zero, size: size)).height
+            f.origin.y += f.height - newH
+            f.size = NSSize(width: w.frameRect(forContentRect: NSRect(origin: .zero, size: size)).width, height: newH)
+            w.setFrame(f, display: true)
+        }
+    }
+
+    private func rebuildGrid(_ skins: [Skin]) {
+        while grid.numberOfRows > 0 { grid.removeRow(at: 0) }
+        cells = skins.map { s in
+            let multiPack = Set(skins.map(\.pack)).count > 1
+            let c = CharacterCell(id: s.id, name: multiPack ? "\(s.displayName) · \(s.pack)" : s.displayName, image: s.icon(size: 40))
+            c.onToggle = { [weak self] in self?.toggle(s.id) }
+            return c
+        }
+        let columns = 8
+        var row: [NSView] = []
+        for c in cells {
+            row.append(c)
+            if row.count == columns { grid.addRow(with: row); row = [] }
+        }
+        if !row.isEmpty {
+            while row.count < columns { row.append(NSGridCell.emptyContentView) }
+            grid.addRow(with: row)
+        }
+    }
+
+    private func toggle(_ id: String) {
+        guard let model else { return }
+        var a = model.activeIDs
+        if let i = a.firstIndex(of: id) { a.remove(at: i) } else { a.append(id) }
+        model.activeIDs = a
+        refresh()
+    }
+
+    @objc private func selectAllCharacters() { model?.activeIDs = model?.skins.map(\.id) ?? []; refresh() }
+    @objc private func selectNone() { model?.activeIDs = []; refresh() }
+    @objc private func selectRandom() { model?.activeIDs = Array((model?.skins ?? []).shuffled().prefix(5)).map(\.id); refresh() }
+
+    private func updateCountLabel(_ n: Int, cast: Int) {
+        countValue.stringValue = n > cast && cast > 0 ? "\(n) (all \(cast) of the cast)" : "\(n)"
+    }
+
+    @objc private func countChanged() {
+        guard let model else { return }
+        let n = countSlider.integerValue
+        if n != model.onScreen { model.onScreen = n }
+        let cast = Set(model.activeIDs).intersection(model.skins.map(\.id)).count
+        updateCountLabel(n, cast: cast)
+        rotatePopup.isEnabled = cast > n
+    }
+
+    @objc private func popupChanged(_ sender: NSPopUpButton) {
+        guard let model else { return }
+        let i = max(0, sender.indexOfSelectedItem)
+        switch sender {
+        case rotatePopup: model.rotateMinutes = Self.rotations[i].1
+        case sizePopup: model.sizeFactor = Self.sizes[i].1
+        case livelyPopup: model.livelinessLevel = i
+        case chatPopup: model.chattiness = i
+        case gravityPopup: model.gravityLevel = i
+        default: break
+        }
+    }
+
+    private func fill(_ p: NSPopUpButton, _ titles: [String]) {
+        p.removeAllItems()
+        p.addItems(withTitles: titles)
+        p.target = self
+        p.action = #selector(popupChanged(_:))
+    }
+
+    private func label(_ s: String) -> NSTextField { NSTextField(labelWithString: s) }
+
+    @objc private func optionChanged(_ sender: NSButton) {
+        guard let model else { return }
+        let on = sender.state == .on
+        switch sender {
+        case greetings: model.greetings = on
+        case beer: model.fridayBeer = on
+        case clickThrough: model.clickThrough = on
+        case hideCapture: model.hideFromCapture = on
+        case login: model.setOpenAtLogin(on)
+        default: break
+        }
+        refresh()
+    }
+
+    @objc private func install() { model?.installPack(); refresh() }
+    @objc private func showFolder() { model?.openPacksFolder() }
+    @objc private func reload() { model?.reloadPacks(); refresh() }
+
+    private func sectionTitle(_ s: String) -> NSTextField {
+        let t = NSTextField(labelWithString: s)
+        t.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        return t
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        NSButton(title: title, target: self, action: action)
+    }
+
+    private func linkButton(_ title: String, _ url: URL) -> NSButton {
+        let b = NSButton(title: title, target: self, action: #selector(openLink(_:)))
+        b.isBordered = false
+        b.contentTintColor = .linkColor
+        b.toolTip = url.absoluteString
+        b.identifier = NSUserInterfaceItemIdentifier(url.absoluteString)
+        return b
+    }
+
+    @objc private func openLink(_ sender: NSButton) {
+        if let s = sender.identifier?.rawValue, let url = URL(string: s) { NSWorkspace.shared.open(url) }
+    }
+}
+
+/// A character tile: sprite and name, highlighted when the character is shown. Click toggles.
+private final class CharacterCell: NSView {
+    let id: String
+    var onToggle: (() -> Void)?
+    var onStage = false { didSet { if onStage != oldValue { needsDisplay = true } } }
+    var selected = false {
+        didSet {
+            needsDisplay = true
+            setAccessibilityValue(selected)
+            label.textColor = selected ? .labelColor : .secondaryLabelColor
+            imageView.alphaValue = selected ? 1 : 0.45
+        }
+    }
+    private let imageView = NSImageView()
+    private let label: NSTextField
+
+    init(id: String, name: String, image: NSImage?) {
+        self.id = id
+        label = NSTextField(labelWithString: name)
+        super.init(frame: .zero)
+        imageView.image = image
+        imageView.imageScaling = .scaleNone
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        for v in [imageView, label] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 75),
+            heightAnchor.constraint(equalToConstant: 64),
+            imageView.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            imageView.widthAnchor.constraint(equalToConstant: 40),
+            imageView.heightAnchor.constraint(equalToConstant: 40),
+            label.topAnchor.constraint(equalTo: imageView.bottomAnchor, constant: 2),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel(name)
+        toolTip = "Click to show or hide \(name)"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 1, dy: 1)
+        let p = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+        if selected {
+            NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
+            p.fill()
+            NSColor.controlAccentColor.setStroke()
+            p.lineWidth = 2
+            p.stroke()
+        } else {
+            NSColor.quaternaryLabelColor.setStroke()
+            p.lineWidth = 1
+            p.stroke()
+        }
+        if onStage {
+            let dot = NSBezierPath(ovalIn: NSRect(x: bounds.maxX - 14, y: bounds.maxY - 14, width: 8, height: 8))
+            NSColor.systemGreen.setFill()
+            dot.fill()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) { onToggle?() }
+    override func accessibilityPerformPress() -> Bool { onToggle?(); return true }
+}
