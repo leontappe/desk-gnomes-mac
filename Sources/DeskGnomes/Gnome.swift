@@ -447,7 +447,10 @@ final class Gnome {
 
     private func atWall(_ seg: Segment, _ end: CGFloat) {
         let r = Double.random(in: 0..<1)
-        if seg.wid < 0, r < 0.35, skin.anims["climb"] != nil {
+        let vf = world.visibleFrame(at: CGPoint(x: x, y: y + h / 2))
+        // Only screen edges are climbed, not the side of the Dock.
+        let screenEdge = seg.wid < 0 && (abs(end - vf.minX) < 2 || abs(end - vf.maxX) < 2)
+        if screenEdge, r < 0.35, skin.anims["climb"] != nil {
             startClimb(side: dir, wallX: end)
         } else if r < 0.55, peekThenTurn() {
             return
@@ -470,8 +473,8 @@ final class Gnome {
             land(on: s)
             return
         }
-        // Dropped below the floor (e.g. onto the Dock): stand on the floor of that screen.
-        if vy <= 0, ny < vf.minY, let floor = world.surface(at: nx, y: vf.minY) {
+        // Dropped below the floor (e.g. the Dock came up underneath): stand on the floor of that screen.
+        if vy <= 0, ny < vf.minY, let floor = world.floor(x: nx, in: vf) {
             x = nx
             land(on: floor)
             return

@@ -31,14 +31,29 @@ struct Segment {
 final class World {
     private(set) var segments: [Segment] = []
     private(set) var screens: [CGRect] = []   // full frames
-    private(set) var visible: [CGRect] = []   // without menu bar and Dock
+    private(set) var visible: [CGRect] = []   // walkable: below the menu bar, down to the screen's bottom edge
     private let ownPID = ProcessInfo.processInfo.processIdentifier
+    private let dock = DockProbe()
 
     func refresh() {
         let all = NSScreen.screens
         screens = all.map(\.frame)
-        visible = all.map(\.visibleFrame)
-        guard let primaryH = all.first?.frame.maxY else { segments = []; return }
+        let raw = all.map(\.visibleFrame)
+        guard let primaryH = all.first?.frame.maxY else { visible = raw; segments = []; return }
+
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        // visibleFrame keeps the Dock's strip reserved while the Dock is away (full screen apps);
+        // its window only is on screen while it shows.
+        let dockPID = dock.pid
+        let dockShown = dockPID == nil || info.contains {
+            ($0[kCGWindowOwnerPID as String] as? Int32) == dockPID && ($0[kCGWindowLayer as String] as? Int ?? 0) > 0
+        }
+        // Gnomes may use the strip: all of it while the Dock is away, the parts beside a bottom Dock otherwise.
+        visible = raw.enumerated().map { idx, vf in
+            let f = screens[idx]
+            if dockShown, vf.minX > f.minX + 1 || vf.maxX < f.maxX - 1 { return vf }   // Dock at the side
+            return CGRect(x: f.minX, y: f.minY, width: f.width, height: vf.maxY - f.minY)
+        }
 
         var segs: [Segment] = []
         for (idx, vf) in visible.enumerated() {
@@ -52,11 +67,27 @@ final class World {
             }
             let left = neighbor { abs($0.maxX - f.minX) < 2 }
             let right = neighbor { abs($0.minX - f.maxX) < 2 }
-            segs.append(Segment(x0: vf.minX, x1: vf.maxX, y: vf.minY, wid: -(idx + 1),
-                                leftKind: left, rightKind: right, winMinX: vf.minX))
+            func floor(_ x0: CGFloat, _ x1: CGFloat, y: CGFloat, _ l: EndKind, _ r: EndKind) -> Segment {
+                Segment(x0: x0, x1: x1, y: y, wid: -(idx + 1), leftKind: l, rightKind: r, winMinX: x0)
+            }
+            let dockTop = raw[idx].minY
+            guard dockShown, dockTop > vf.minY + 8 else {
+                segs.append(floor(vf.minX, vf.maxX, y: vf.minY, left, right))
+                continue
+            }
+            // A bottom Dock is centred: floor on both sides of it, and its top is a platform.
+            let half = dock.estimatedLength() / 2
+            let d0 = f.midX - half, d1 = f.midX + half
+            if d0 - vf.minX < 64 {
+                segs.append(floor(vf.minX, vf.maxX, y: dockTop, left, right))   // the Dock fills the screen
+            } else {
+                segs.append(floor(vf.minX, d0, y: vf.minY, left, .wall))
+                segs.append(floor(d1, vf.maxX, y: vf.minY, .wall, right))
+                segs.append(Segment(x0: d0, x1: d1, y: dockTop, wid: -(1001 + idx),
+                                    leftKind: .edge, rightKind: .edge, winMinX: d0))
+            }
         }
 
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var rects: [(wid: Int, rect: CGRect)] = []
         for w in info {
             guard (w[kCGWindowLayer as String] as? Int) == 0,
@@ -138,5 +169,52 @@ final class World {
         }
     }
 
+    /// The screen floor (or Dock) under x on the screen with this walkable frame.
+    func floor(x: CGFloat, in vf: CGRect) -> Segment? {
+        segments.filter { $0.wid < 0 && $0.contains(x) && $0.y >= vf.minY - 1 && $0.y < vf.midY }
+            .max { $0.y < $1.y }
+    }
+
     var lowestFloor: CGFloat { visible.map(\.minY).min() ?? 0 }
+}
+
+/// What can be told about the Dock without Accessibility access.
+@MainActor
+final class DockProbe {
+    private var cachedPID: pid_t?
+    private var length: CGFloat = 0
+    private var measured = Date.distantPast
+
+    var pid: pid_t? {
+        if let p = cachedPID, kill(p, 0) == 0 { return p }
+        cachedPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+        return cachedPID
+    }
+
+    /// Rough length of the Dock along the screen edge, from its settings and the running apps.
+    func estimatedLength() -> CGFloat {
+        if Date().timeIntervalSince(measured) < 2 { return length }
+        measured = Date()
+        let domain = "com.apple.dock" as CFString
+        CFPreferencesAppSynchronize(domain)
+        func value(_ key: String) -> Any? { CFPreferencesCopyAppValue(key as CFString, domain) }
+        func tiles(_ key: String) -> [[String: Any]] { value(key) as? [[String: Any]] ?? [] }
+        func ids(_ list: [[String: Any]]) -> Set<String> {
+            Set(list.compactMap { ($0["tile-data"] as? [String: Any])?["bundle-identifier"] as? String })
+        }
+        let tile = CGFloat((value("tilesize") as? NSNumber)?.doubleValue ?? 48)
+        let apps = tiles("persistent-apps")
+        let pinned = ids(apps).union(["com.apple.finder"])
+        let running = Set(NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }.compactMap(\.bundleIdentifier)).subtracting(pinned)
+        // Unpinned running apps, topped up to three with recently used ones.
+        var extra = running.count
+        if (value("show-recents") as? Bool) ?? true {
+            extra = max(extra, min(3, running.union(ids(tiles("recent-apps")).subtracting(pinned)).count))
+        }
+        let count = CGFloat(1 + apps.count + extra + tiles("persistent-others").count + 1)   // plus Finder and Trash
+        let separators: CGFloat = extra > 0 ? 2 : 1
+        length = count * tile * 1.12 + separators * tile * 0.35 + tile * 0.3
+        return length
+    }
 }
