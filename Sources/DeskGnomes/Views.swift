@@ -180,8 +180,12 @@ final class Ball {
         let vf = world.visibleFrame(at: CGPoint(x: x, y: y + 1))
         if grounded {
             let step = vx * dt
+            let seg = world.surface(at: x, y: y)
             x += step
             remaining -= abs(step)
+            // Bounce off whatever blocks the surface, e.g. the side of the Dock.
+            if let seg, seg.leftKind == .wall, x - r < seg.x0 { x = seg.x0 + r; vx = abs(vx) * 0.5 }
+            if let seg, seg.rightKind == .wall, x + r > seg.x1 { x = seg.x1 - r; vx = -abs(vx) * 0.5 }
             if x - r < vf.minX || x + r > vf.maxX {
                 x = min(max(x, vf.minX + r), vf.maxX - r)
                 vx = -vx * 0.5
