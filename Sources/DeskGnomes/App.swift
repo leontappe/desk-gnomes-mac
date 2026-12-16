@@ -197,7 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard h != gitlabHost, !h.isEmpty else { return }
             defaults.set(h, forKey: "gitlabHost")
-            gitlabMe = TokenStore.load(host: h) == nil ? nil : gitlabMe
+            tokenCache = nil
+            gitlabMe = gitlabToken == nil ? nil : gitlabMe
             restartGitLab()
         }
     }
@@ -210,9 +211,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
 
     var gitlabConnected: Bool { gitlabMe != nil && gitlabToken != nil }
 
-    /// Keychain token; DESK_GNOMES_TOKEN overrides it for development runs.
+    /// Keychain token, read once per host (each read of another build's item can prompt);
+    /// DESK_GNOMES_TOKEN overrides it for development runs.
+    private var tokenCache: (host: String, token: String?)?
     private var gitlabToken: String? {
-        ProcessInfo.processInfo.environment["DESK_GNOMES_TOKEN"] ?? TokenStore.load(host: gitlabHost)
+        if let env = ProcessInfo.processInfo.environment["DESK_GNOMES_TOKEN"] { return env }
+        if let c = tokenCache, c.host == gitlabHost { return c.token }
+        let t = TokenStore.load(host: gitlabHost)
+        tokenCache = (gitlabHost, t)
+        return t
     }
 
     var gitlabEnabled: Bool {
@@ -641,6 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
                 do {
                     let me = try await GitLabClient(host: host, token: token).currentUser()
                     TokenStore.save(token, host: host)
+                    self.tokenCache = (host, token)
                     self.gitlabMe = me
                     self.defaults.set(true, forKey: "gitlabEnabled")
                     self.restartGitLab()
@@ -659,6 +667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
 
     func disconnectGitLab() {
         TokenStore.delete(host: gitlabHost)
+        tokenCache = (gitlabHost, nil)
         gitlabMe = nil
         defaults.set(false, forKey: "gitlabEnabled")
         restartGitLab()
@@ -671,6 +680,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         var known: [String: String] = [:]
         for s in skins { if let u = gitlabUser(for: s) { known[s.id] = u } }
         let todo = skins.filter { known[$0.id] == nil && gitlabOverrides[$0.id] == nil }
+        if todo.isEmpty {
+            progress(skins.isEmpty ? "No characters installed." : "Everyone is linked already. Clear a field to look that person up again.")
+            return
+        }
         Task { @MainActor in
             let r = await NameMatcher.match(todo, client: client, known: known, progress: progress)
             var m = self.gitlabOverrides
