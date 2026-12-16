@@ -240,6 +240,8 @@ final class GitLabWatcher {
 
     var onActivity: ((Activity) -> Void)?
     var onState: ((State) -> Void)?
+    /// After every successful request, for the live view.
+    var onPoll: (() -> Void)?
     private(set) var state: State = .idle { didSet { if state != oldValue { onState?(state) } } }
 
     private enum Job {
@@ -305,6 +307,7 @@ final class GitLabWatcher {
                 case .pipelines(let u, let p): try await self.pollPipelines(u, p)
                 }
                 if case .failed = self.state { self.state = .running }
+                self.onPoll?()
             } catch GitLabError.unauthorized {
                 self.state = .failed("Token not accepted any more. Connect again in Settings → GitLab.")
                 self.stop()
@@ -508,4 +511,15 @@ enum NameMatcher {
         guard let list = try? await client.get("users/\(user)/events", ["per_page": "100", "after": since]) as? [[String: Any]] else { return [] }
         return Set(list.compactMap { $0["project_id"] as? Int })
     }
+}
+
+/// One GitLab activity as shown in the live view of the settings.
+struct GitLabLogEntry {
+    let id: Int
+    let time: Date
+    let username: String
+    let skinID: String?
+    let kind: ActivityKind
+    let text: String
+    var status: String
 }

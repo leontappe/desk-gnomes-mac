@@ -90,6 +90,11 @@ never flood in. A person reacts at most every three minutes (the most important 
 start at least 15 s apart, and someone who is not on the desktop is brought on for it. It pauses while
 the gnomes are hidden or the screens sleep. **Try It** in the settings plays a few made-up reactions.
 
+The **Live** section of the GitLab page shows the last check and the five most recent activities with
+what became of them: *played …*, *queued* (waiting for the person's cooldown or for the gnome to land),
+*replaced by …* / *skipped* (a more important event of the same person won), *switched off*,
+*paused* or *expired*.
+
 You see only what your account may see on GitLab. Bubbles can leave out titles (“Show merge request,
 issue and project names”), and “Hide in screenshots and screen sharing” keeps them out of meetings.
 Showing colleagues' activity is a social thing too: ask them before you put their pipelines on your

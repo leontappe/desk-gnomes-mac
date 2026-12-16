@@ -29,6 +29,8 @@ protocol SettingsModel: AnyObject {
     var gitlabTitles: Bool { get set }
     var gitlabState: String { get }
     var gitlabCandidates: [String: [String]] { get }
+    var gitlabLog: [GitLabLogEntry] { get }
+    var gitlabLastPoll: Date? { get }
     func gitlabKindEnabled(_ k: ActivityKind) -> Bool
     func setGitLabKind(_ k: ActivityKind, _ on: Bool)
     func gitlabUser(for skin: Skin) -> String?
@@ -70,6 +72,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var glKinds: [ActivityKind: NSButton] = [:]
     private let glProgress = NSTextField(labelWithString: "")
     private let peopleStack = NSStackView()
+    private let liveStatus = NSTextField(labelWithString: "")
+    private let liveEmpty = NSTextField(labelWithString: "Nothing yet. Activity shows up here as it comes in, about a minute after it happens.")
+    private var liveRows: [(row: NSStackView, time: NSTextField, icon: NSImageView, text: NSTextField, status: NSTextField)] = []
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
     private var peopleIDs: [String] = []
     private var peopleFields: [String: NSTextField] = [:]
     static let sizes: [(String, CGFloat)] = [("Small", 0.5), ("Normal", 1), ("Large", 1.5), ("Huge", 2)]
@@ -250,6 +260,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         clickThrough.state = model.clickThrough ? .on : .off
         hideCapture.state = model.hideFromCapture ? .on : .off
         refreshGitLab(model)
+        refreshLive()
         login.state = model.openAtLogin ? .on : .off
         login.isEnabled = model.canOpenAtLogin
         loginHint.isHidden = model.canOpenAtLogin
@@ -267,7 +278,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func buildGitLabPage() -> NSStackView {
         let title = sectionTitle("Gnomes react to what their people do on GitLab")
-        let explain = NSTextField(wrappingLabelWithString: "A merged merge request means beer, a red pipeline means headbanging, a release gets the guitar out. Desk Gnomes asks GitLab about once a minute with your own read-only token; nothing else leaves your Mac. Turn on “Hide in screenshots and screen sharing” if titles should stay private in meetings.")
+        let explain = NSTextField(wrappingLabelWithString: "A merged merge request means beer, a red pipeline headbanging, a release the guitar. Desk Gnomes asks GitLab about once a minute with your own read-only token; nothing else leaves your Mac.")
         explain.textColor = .secondaryLabelColor
         explain.widthAnchor.constraint(equalToConstant: 640).isActive = true
 
@@ -330,7 +341,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             scroll.widthAnchor.constraint(equalToConstant: 640),
-            scroll.heightAnchor.constraint(equalToConstant: 190),
+            scroll.heightAnchor.constraint(equalToConstant: 128),
             doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
             doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
@@ -340,7 +351,40 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             peopleStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
         ])
 
-        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, glTitles, peopleTitle, peopleButtons, scroll])
+        let liveTitle = sectionTitle("Live")
+        liveStatus.textColor = .secondaryLabelColor
+        liveStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        liveEmpty.textColor = .tertiaryLabelColor
+        var liveViews: [NSView] = []
+        for _ in 0..<5 {
+            let time = NSTextField(labelWithString: "")
+            time.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            time.textColor = .secondaryLabelColor
+            time.widthAnchor.constraint(equalToConstant: 58).isActive = true
+            let icon = NSImageView()
+            icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            let text = NSTextField(labelWithString: "")
+            text.lineBreakMode = .byTruncatingTail
+            text.widthAnchor.constraint(equalToConstant: 380).isActive = true
+            text.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            let status = NSTextField(labelWithString: "")
+            status.lineBreakMode = .byTruncatingTail
+            status.textColor = .secondaryLabelColor
+            status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            status.widthAnchor.constraint(equalToConstant: 160).isActive = true
+            let row = NSStackView(views: [time, icon, text, status])
+            row.spacing = 6
+            liveRows.append((row, time, icon, text, status))
+            liveViews.append(row)
+        }
+        let live = NSStackView(views: liveViews)
+        live.orientation = .vertical
+        live.alignment = .leading
+        live.spacing = 3
+
+        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, glTitles, liveTitle, liveStatus, live,
+                                       peopleTitle, peopleButtons, scroll])
         page.orientation = .vertical
         page.alignment = .leading
         page.spacing = 8
@@ -348,6 +392,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         page.setCustomSpacing(12, after: explain)
         page.setCustomSpacing(10, after: scopeRow)
         page.setCustomSpacing(16, after: glTitles)
+        page.setCustomSpacing(2, after: liveTitle)
+        page.setCustomSpacing(16, after: live)
         return page
     }
 
@@ -372,6 +418,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 f.placeholderString = "GitLab username"
             }
+        }
+    }
+
+    /// Only the live part of the GitLab page; cheap enough to run on every poll.
+    func refreshLive() {
+        guard let model, window?.isVisible == true, !gitlabPage.isHidden else { return }
+        let last = model.gitlabLastPoll.map { "Last check \(Self.clock.string(from: $0)) · " } ?? ""
+        liveStatus.stringValue = last + model.gitlabState
+        // Rows keep their space even when empty, so the window never needs to grow.
+        let entries = Array(model.gitlabLog.prefix(liveRows.count))
+        for (i, r) in liveRows.enumerated() {
+            guard i < entries.count else {
+                r.time.stringValue = ""
+                r.icon.image = nil
+                r.status.stringValue = ""
+                r.text.toolTip = nil
+                r.text.attributedStringValue = NSAttributedString(
+                    string: i == 0 ? liveEmpty.stringValue : " ",
+                    attributes: [.foregroundColor: NSColor.tertiaryLabelColor, .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)])
+                continue
+            }
+            let e = entries[i]
+            let skin = e.skinID.flatMap { id in model.skins.first { $0.id == id } }
+            r.time.stringValue = Self.clock.string(from: e.time)
+            r.icon.image = skin?.icon(size: 20)
+            let who = skin?.displayName ?? e.username
+            let line = NSMutableAttributedString(string: who, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+            line.append(NSAttributedString(string: "  " + e.text, attributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]))
+            r.text.attributedStringValue = line
+            r.text.toolTip = "\(e.username): \(e.kind.title), \(e.text)"
+            r.status.stringValue = e.status
+            r.status.toolTip = e.status
+            r.status.textColor = e.status.contains("played") || e.status.hasSuffix("said it") ? .systemGreen : .secondaryLabelColor
         }
     }
 

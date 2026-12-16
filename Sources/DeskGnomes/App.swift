@@ -86,7 +86,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     private var watcher: GitLabWatcher?
     private(set) var gitlabState = "Not connected"
     /// Reactions waiting for their gnome to land: skin id → (activity, give up after).
-    private var pendingReactions: [String: (Activity, Double)] = [:]
+    private var pendingReactions: [String: (Activity, Double, Int)] = [:]
+    /// What came in from GitLab and what became of it, newest first, for the live view.
+    private(set) var gitlabLog: [GitLabLogEntry] = []
+    private(set) var gitlabLastPoll: Date?
+    private var logSeq = 0
+    /// Log entries of "Try It" reactions: they skip the gap between reactions.
+    private var demoEntries: Set<Int> = []
     private var lastReaction: [String: Double] = [:]
     private var lastAnyReaction = 0.0
     private(set) var gitlabCandidates: [String: [String]] = [:]
@@ -343,7 +349,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             // Development aid: render the settings window into a PNG (no screen-recording permission needed).
             showSettings()
             if let page = ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT_PAGE"], let i = Int(page) { settings?.selectPage(i) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            let delay = Double(ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT_DELAY"] ?? "") ?? 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                self.settings?.refreshLive()
                 guard let v = self.settings?.window?.contentView,
                       let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
                 v.cacheDisplay(in: v.bounds, to: rep)
@@ -561,6 +569,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         }
         let w = GitLabWatcher(client: GitLabClient(host: gitlabHost, token: token))
         w.onActivity = { [weak self] a in self?.react(to: a) }
+        w.onPoll = { [weak self] in
+            self?.gitlabLastPoll = Date()
+            self?.settings?.refreshLive()
+        }
         w.onState = { [weak self] s in
             guard let self else { return }
             switch s {
@@ -580,37 +592,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
 
     /// A GitLab activity arrived: bring the person's gnome out if needed and let it react.
     private func react(to a: Activity, force: Bool = false) {
-        guard let skin = skins.first(where: { gitlabUser(for: $0)?.lowercased() == a.username.lowercased() }) else { return }
+        guard let skin = skins.first(where: { gitlabUser(for: $0)?.lowercased() == a.username.lowercased() }) else {
+            _ = log(a, skinID: nil, "no character linked")
+            return
+        }
         deliver(a, to: skin.id, force: force)
+    }
+
+    private func log(_ a: Activity, skinID: String?, _ status: String) -> Int {
+        logSeq += 1
+        gitlabLog.insert(GitLabLogEntry(id: logSeq, time: Date(), username: a.username, skinID: skinID,
+                                        kind: a.kind, text: a.detail, status: status), at: 0)
+        if gitlabLog.count > 20 { gitlabLog.removeLast(gitlabLog.count - 20) }
+        settings?.refreshLive()
+        return logSeq
+    }
+
+    private func setLogStatus(_ id: Int, _ status: String) {
+        guard let i = gitlabLog.firstIndex(where: { $0.id == id }) else { return }
+        gitlabLog[i].status = status
+        settings?.refreshLive()
     }
 
     private func deliver(_ a: Activity, to id: String, force: Bool = false) {
         if debug { print("gitlab: \(a.kind.rawValue) \(a.username) → \(id) “\(a.detail)”"); fflush(stdout) }
-        guard force || gitlabKindEnabled(a.kind), !hidden, let skin = skins.first(where: { $0.id == id }) else { return }
+        guard let skin = skins.first(where: { $0.id == id }) else { return }
+        if !force && !gitlabKindEnabled(a.kind) { _ = log(a, skinID: id, "switched off"); return }
+        if hidden { _ = log(a, skinID: id, "paused"); return }
         let now = CACurrentMediaTime()
         // A burst keeps only its most important event; it waits for the person's cooldown.
-        if !force, let p = pendingReactions[skin.id], p.0.kind.priority > a.kind.priority { return }
-        pendingReactions[skin.id] = (a, now + 300)
+        if !force, let p = pendingReactions[skin.id], p.0.kind.priority > a.kind.priority {
+            _ = log(a, skinID: id, "skipped, \(p.0.kind.title.lowercased()) is queued")
+            return
+        }
+        if let old = pendingReactions[skin.id] { setLogStatus(old.2, "replaced by \(a.kind.title.lowercased())") }
+        let entry = log(a, skinID: id, force ? "demo, queued" : "queued")
+        if force { demoEntries.insert(entry) }
+        pendingReactions[skin.id] = (a, now + 300, entry)
         if force { lastReaction.removeValue(forKey: skin.id) }
         if !stage.contains(where: { $0.skin.id == skin.id }) { bringOn(skin.id) }
     }
 
     private func processReactions(_ now: Double) {
-        // One reaction at a time, at least 15 s apart, most important first.
-        guard now - lastAnyReaction >= 15 else { return }
-        for (id, (_, deadline)) in pendingReactions where now > deadline { pendingReactions.removeValue(forKey: id) }
-        for (id, (a, _)) in pendingReactions.sorted(by: { $0.value.0.kind.priority > $1.value.0.kind.priority }) {
+        // One reaction at a time, at least 15 s apart (demo: 2 s), most important first.
+        guard now - lastAnyReaction >= 2 else { return }
+        for (id, (_, deadline, entry)) in pendingReactions where now > deadline {
+            pendingReactions.removeValue(forKey: id)
+            setLogStatus(entry, "expired, gnome was busy")
+        }
+        for (id, (a, _, entry)) in pendingReactions.sorted(by: { $0.value.0.kind.priority > $1.value.0.kind.priority }) {
             // Per person: big things (merge, release, red pipeline) after 1 minute, the rest after 3.
+            let demo = demoEntries.contains(entry)
+            if !demo && now - lastAnyReaction < 15 { continue }
             let cooldown: Double = a.kind.priority >= 8 ? 60 : 180
-            if let last = lastReaction[id], now - last < cooldown { continue }
+            if !demo, let last = lastReaction[id], now - last < cooldown { continue }
             guard let g = stage.first(where: { $0.skin.id == id }), g.isGrounded, g.mode != .land else { continue }
             pendingReactions.removeValue(forKey: id)
             lastReaction[id] = now
             lastAnyReaction = now
-            if let name = a.kind.actions.first(where: { g.skin.extras[$0] != nil }) ?? (g.skin.extras["wave"] != nil ? "wave" : nil) {
-                g.playAction(name)
-            }
+            let action = a.kind.actions.first(where: { g.skin.extras[$0] != nil }) ?? (g.skin.extras["wave"] != nil ? "wave" : nil)
+            if let action { g.playAction(action) }
             g.say(gitlabTitles ? a.detail : a.plain)
+            setLogStatus(entry, (demo ? "demo, " : "") + (action.map { "played \($0)" } ?? "said it"))
+            demoEntries.remove(entry)
             if debug { print("gitlab: \(g.skin.name) reacts to \(a.kind.rawValue)"); fflush(stdout) }
             return
         }
@@ -820,7 +864,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     @objc private func toggleHidden() {
         hidden.toggle()
         watcher?.setPaused(hidden)
-        if hidden { pendingReactions = [:] }
+        if hidden {
+            for (_, (_, _, entry)) in pendingReactions { setLogStatus(entry, "dropped, gnomes hidden") }
+            pendingReactions = [:]
+        }
         gnomes.forEach { $0.setVisible(!hidden) }
         if hidden {
             balls.forEach { $0.close() }
