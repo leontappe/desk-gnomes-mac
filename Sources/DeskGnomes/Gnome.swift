@@ -1,5 +1,6 @@
 import AppKit
 
+@MainActor
 protocol GnomeHost: AnyObject {
     /// Seconds between two sayings of one gnome, or nil for silence.
     var sayingInterval: ClosedRange<Double>? { get }
@@ -11,6 +12,7 @@ protocol GnomeHost: AnyObject {
     func spawnBall(_ ball: Ball)
 }
 
+@MainActor
 final class Gnome {
     enum Mode { case idle, walk, sit, extra, fall, drag, land, climb, hang, leaving }
 

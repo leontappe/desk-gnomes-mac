@@ -212,6 +212,8 @@ func pipelineRefName(_ ref: String) -> String {
 
 /// Polls GitLab for the activity of a set of users, one request at a time in a round robin,
 /// so a full round takes about a minute regardless of how many people are watched.
+/// Main actor: its callbacks create gnome windows, which AppKit only allows on the main thread.
+@MainActor
 final class GitLabWatcher {
     enum State: Equatable {
         case idle
@@ -256,7 +258,9 @@ final class GitLabWatcher {
     func start(users: [String]) {
         setUsers(users)
         timer?.invalidate()
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.step() }
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.step() }
+        }
         RunLoop.main.add(t, forMode: .common)
         timer = t
         state = .running
@@ -414,6 +418,8 @@ extension ISO8601DateFormatter {
 
 /// Suggests GitLab usernames for characters named by first name or nickname.
 /// Convention: username = first letter of the first name + last name ("Leon Tappe" → ltappe).
+/// Main actor: `progress` updates the settings window.
+@MainActor
 enum NameMatcher {
     struct Result {
         var found: [String: String] = [:]        // skin id → username

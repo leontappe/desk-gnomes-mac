@@ -27,6 +27,7 @@ struct Segment {
 }
 
 /// Screen floors and the visible top edges of other apps' windows.
+@MainActor
 final class World {
     private(set) var segments: [Segment] = []
     private(set) var screens: [CGRect] = []   // full frames

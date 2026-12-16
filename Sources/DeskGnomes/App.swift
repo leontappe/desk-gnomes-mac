@@ -3,6 +3,7 @@ import ServiceManagement
 
 @main
 enum Main {
+    @MainActor
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--help") || args.contains("-h") {
@@ -64,6 +65,7 @@ enum Main {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeHost, SettingsModel {
     static let releasesURL = URL(string: "https://gitlab.mittwald.it/ltappe/desk-gnomes-mac/-/releases")!
 
@@ -331,17 +333,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         restartGitLab()
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.watcher?.setPaused(true)
+            MainActor.assumeIsolated { self?.watcher?.setPaused(true) }
         }
         ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.watcher?.setPaused(self.hidden)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.watcher?.setPaused(self.hidden)
+            }
         }
         if demoAtStart { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.gitlabDemo() } }
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-                                               object: nil, queue: .main) { [weak self] _ in self?.world.refresh() }
-        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.world.refresh() }
+        }
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
         RunLoop.main.add(t, forMode: .common)
         timer = t
 

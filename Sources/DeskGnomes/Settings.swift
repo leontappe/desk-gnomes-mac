@@ -1,6 +1,7 @@
 import AppKit
 
 /// What the settings window reads and changes; implemented by AppDelegate.
+@MainActor
 protocol SettingsModel: AnyObject {
     var skins: [Skin] { get }
     var activeIDs: [String] { get set }

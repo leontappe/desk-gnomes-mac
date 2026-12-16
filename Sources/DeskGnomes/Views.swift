@@ -1,11 +1,13 @@
 import AppKit
 
+@MainActor
 enum Overlay {
     /// Keep gnome windows out of screenshots, recordings and screen sharing.
     static var hideFromCapture = true
 }
 
 /// Borderless, transparent, non-activating panel shown on all Spaces above normal windows.
+@MainActor
 func makeOverlayPanel(size: NSSize) -> NSPanel {
     let p = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                     styleMask: [.borderless, .nonactivatingPanel],
@@ -44,6 +46,7 @@ final class SpriteView: NSView {
 }
 
 /// Speech bubble above a gnome.
+@MainActor
 final class Bubble {
     let panel: NSPanel
     var remaining: Double
@@ -113,6 +116,7 @@ private final class BubbleView: NSView {
 }
 
 /// A small rolling ball released by an action prop.
+@MainActor
 final class Ball {
     let panel: NSPanel
     private var x: CGFloat
