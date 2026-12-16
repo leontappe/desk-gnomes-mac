@@ -27,6 +27,28 @@ enum Main {
                 exit(1)
             }
         }
+        if args.contains("--gitlab-dry-run") {
+            // Classify the recent events of every linked person and print what their gnome would do.
+            let d = UserDefaults.standard
+            let host = d.string(forKey: "gitlabHost") ?? "gitlab.mittwald.it"
+            guard let token = ProcessInfo.processInfo.environment["DESK_GNOMES_TOKEN"] ?? TokenStore.load(host: host) else {
+                print("no token: set DESK_GNOMES_TOKEN or connect in the app"); exit(1)
+            }
+            let users = Array((d.dictionary(forKey: "gitlabMap") as? [String: String] ?? [:]).values).sorted()
+            let client = GitLabClient(host: host, token: token)
+            Task {
+                for u in users where !u.isEmpty {
+                    do {
+                        let list = try await client.get("users/\(u)/events", ["per_page": "30"]) as? [[String: Any]] ?? []
+                        let acts = list.compactMap(classify(event:))
+                        print("\(u): \(list.count) events, \(acts.count) reactions")
+                        for a in acts.prefix(4) { print("   \(a.kind.rawValue) → \(a.kind.actions.first ?? "") “\(a.detail)”") }
+                    } catch { print("\(u): \(error.localizedDescription)") }
+                }
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
         // One instance only: hand over to the running one (it opens its settings window).
         if let bid = Bundle.main.bundleIdentifier,
            let other = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
@@ -61,6 +83,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     private let debug = ProcessInfo.processInfo.environment["DESK_GNOMES_DEBUG"] != nil
     private var lastDebug = 0.0
 
+    private var watcher: GitLabWatcher?
+    private(set) var gitlabState = "Not connected"
+    /// Reactions waiting for their gnome to land: skin id → (activity, give up after).
+    private var pendingReactions: [String: (Activity, Double)] = [:]
+    private var lastReaction: [String: Double] = [:]
+    private var lastAnyReaction = 0.0
+    private(set) var gitlabCandidates: [String: [String]] = [:]
+    private var demoAtStart = false
+
     private var extraPackDirs: [URL] = []
     private var startExtra: String?
     private var startExtraPending = false
@@ -74,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             case "--pack": if let v = it.next() { extraPackDirs.append(URL(fileURLWithPath: (v as NSString).expandingTildeInPath)) }
             case "--count": if let v = it.next(), let n = Int(v) { onScreen = n }
             case "--extra": startExtra = it.next()
+            case "--gitlab-demo": demoAtStart = true
             default: break
             }
         }
@@ -155,6 +187,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         set { chattiness = newValue ? max(chattiness, 2) : 0 }
     }
 
+    // MARK: GitLab settings
+
+    var gitlabHost: String {
+        get { defaults.string(forKey: "gitlabHost") ?? "gitlab.mittwald.it" }
+        set {
+            let h = newValue.trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard h != gitlabHost, !h.isEmpty else { return }
+            defaults.set(h, forKey: "gitlabHost")
+            gitlabMe = TokenStore.load(host: h) == nil ? nil : gitlabMe
+            restartGitLab()
+        }
+    }
+
+    /// Username of the connected account, nil when not connected.
+    private(set) var gitlabMe: String? {
+        get { defaults.string(forKey: "gitlabMe") }
+        set { defaults.set(newValue, forKey: "gitlabMe") }
+    }
+
+    var gitlabConnected: Bool { gitlabMe != nil && gitlabToken != nil }
+
+    /// Keychain token; DESK_GNOMES_TOKEN overrides it for development runs.
+    private var gitlabToken: String? {
+        ProcessInfo.processInfo.environment["DESK_GNOMES_TOKEN"] ?? TokenStore.load(host: gitlabHost)
+    }
+
+    var gitlabEnabled: Bool {
+        get { defaults.bool(forKey: "gitlabEnabled") }
+        set { defaults.set(newValue, forKey: "gitlabEnabled"); restartGitLab() }
+    }
+
+    /// 0: only my own activity, 1: everyone in the cast.
+    var gitlabScope: Int {
+        get { defaults.object(forKey: "gitlabScope") as? Int ?? 1 }
+        set { defaults.set(newValue, forKey: "gitlabScope"); restartGitLab() }
+    }
+
+    var gitlabTitles: Bool {
+        get { defaults.object(forKey: "gitlabTitles") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "gitlabTitles") }
+    }
+
+    func gitlabKindEnabled(_ k: ActivityKind) -> Bool {
+        !(defaults.stringArray(forKey: "gitlabOff") ?? []).contains(k.rawValue)
+    }
+
+    func setGitLabKind(_ k: ActivityKind, _ on: Bool) {
+        var off = Set(defaults.stringArray(forKey: "gitlabOff") ?? [])
+        if on { off.remove(k.rawValue) } else { off.insert(k.rawValue) }
+        defaults.set(Array(off).sorted(), forKey: "gitlabOff")
+    }
+
+    /// Mapping set in the app; an empty string unlinks a character the pack links.
+    private var gitlabOverrides: [String: String] {
+        get { defaults.dictionary(forKey: "gitlabMap") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "gitlabMap") }
+    }
+
+    func gitlabUser(for skin: Skin) -> String? {
+        if let o = gitlabOverrides[skin.id] { return o.isEmpty ? nil : o }
+        return skin.gitlabUser
+    }
+
+    func gitlabUserSource(for skin: Skin) -> String? { skin.gitlabUser }
+
+    func setGitLabUser(_ user: String?, for skinID: String) {
+        var m = gitlabOverrides
+        let u = (user ?? "").trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "@", with: "")
+        if let s = skins.first(where: { $0.id == skinID }), (s.gitlabUser ?? "") == u {
+            m.removeValue(forKey: skinID)
+        } else {
+            m[skinID] = u
+        }
+        gitlabOverrides = m
+        gitlabCandidates.removeValue(forKey: skinID)
+        watcher?.setUsers(watchedUsers())
+    }
+
     // MARK: GnomeHost
 
     var sayingInterval: ClosedRange<Double>? {
@@ -198,10 +310,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         menu.delegate = self
         statusItem.menu = menu
 
+        installEditMenu()
         world.refresh()
         reloadPacks()
         startExtraPending = startExtra != nil
         scheduleRotation()
+        restartGitLab()
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.watcher?.setPaused(true)
+        }
+        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.watcher?.setPaused(self.hidden)
+        }
+        if demoAtStart { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.gitlabDemo() } }
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.world.refresh() }
@@ -212,6 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         if let snap = ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT"] {
             // Development aid: render the settings window into a PNG (no screen-recording permission needed).
             showSettings()
+            if let page = ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT_PAGE"], let i = Int(page) { settings?.selectPage(i) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 guard let v = self.settings?.window?.contentView,
                       let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
@@ -261,6 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             rotate()
             scheduleRotation()
         }
+        if !pendingReactions.isEmpty { processReactions(now) }
         if greetings, now >= nextMeetCheck {
             nextMeetCheck = now + 1
             checkMeetings()
@@ -295,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     }
 
     private func castChanged() {
+        watcher?.setUsers(watchedUsers())
         syncGnomes()
         settings?.refresh()
     }
@@ -372,6 +498,208 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         }
     }
 
+    // MARK: GitLab
+
+    /// Without a main menu, ⌘C/⌘V/⌘A do nothing in text fields (needed to paste the token).
+    private func installEditMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Quit Desk Gnomes", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        let winItem = NSMenuItem()
+        let win = NSMenu(title: "Window")
+        win.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winItem.submenu = win
+        main.addItem(winItem)
+        NSApp.mainMenu = main
+    }
+
+    /// GitLab usernames to watch: the linked people of the cast, or only me.
+    private func watchedUsers() -> [String] {
+        let cast = Set(activeIDs)
+        let users = skins.filter { cast.contains($0.id) }.compactMap { gitlabUser(for: $0) }
+        if gitlabScope == 0 { return users.filter { $0.lowercased() == gitlabMe?.lowercased() } }
+        return users
+    }
+
+    func restartGitLab() {
+        watcher?.stop()
+        watcher = nil
+        if gitlabMe == nil, let token = ProcessInfo.processInfo.environment["DESK_GNOMES_TOKEN"] {
+            Task { @MainActor in
+                if let me = try? await GitLabClient(host: self.gitlabHost, token: token).currentUser() {
+                    self.gitlabMe = me
+                    self.restartGitLab()
+                }
+            }
+            return
+        }
+        guard gitlabEnabled, let me = gitlabMe, let token = gitlabToken else {
+            gitlabState = gitlabConnected ? "Connected as \(gitlabMe ?? "?"), reactions off" : "Not connected"
+            settings?.refresh()
+            return
+        }
+        let w = GitLabWatcher(client: GitLabClient(host: gitlabHost, token: token))
+        w.onActivity = { [weak self] a in self?.react(to: a) }
+        w.onState = { [weak self] s in
+            guard let self else { return }
+            switch s {
+            case .running: self.gitlabState = "Connected as \(me), watching \(self.watchedUsers().count) people"
+            case .idle: self.gitlabState = "Connected as \(me)"
+            case .failed(let msg): self.gitlabState = msg
+            }
+            self.settings?.refresh()
+        }
+        let users = watchedUsers()
+        w.start(users: users)
+        w.setPaused(hidden)
+        watcher = w
+        gitlabState = "Connected as \(me), watching \(users.count) people"
+        settings?.refresh()
+    }
+
+    /// A GitLab activity arrived: bring the person's gnome out if needed and let it react.
+    private func react(to a: Activity, force: Bool = false) {
+        guard let skin = skins.first(where: { gitlabUser(for: $0)?.lowercased() == a.username.lowercased() }) else { return }
+        deliver(a, to: skin.id, force: force)
+    }
+
+    private func deliver(_ a: Activity, to id: String, force: Bool = false) {
+        if debug { print("gitlab: \(a.kind.rawValue) \(a.username) → \(id) “\(a.detail)”"); fflush(stdout) }
+        guard force || gitlabKindEnabled(a.kind), !hidden, let skin = skins.first(where: { $0.id == id }) else { return }
+        let now = CACurrentMediaTime()
+        // A burst keeps only its most important event; it waits for the person's cooldown.
+        if !force, let p = pendingReactions[skin.id], p.0.kind.priority > a.kind.priority { return }
+        pendingReactions[skin.id] = (a, now + 300)
+        if force { lastReaction.removeValue(forKey: skin.id) }
+        if !stage.contains(where: { $0.skin.id == skin.id }) { bringOn(skin.id) }
+    }
+
+    private func processReactions(_ now: Double) {
+        // One reaction at a time, at least 15 s apart, most important first.
+        guard now - lastAnyReaction >= 15 else { return }
+        for (id, (_, deadline)) in pendingReactions where now > deadline { pendingReactions.removeValue(forKey: id) }
+        for (id, (a, _)) in pendingReactions.sorted(by: { $0.value.0.kind.priority > $1.value.0.kind.priority }) {
+            // Per person: big things (merge, release, red pipeline) after 1 minute, the rest after 3.
+            let cooldown: Double = a.kind.priority >= 8 ? 60 : 180
+            if let last = lastReaction[id], now - last < cooldown { continue }
+            guard let g = stage.first(where: { $0.skin.id == id }), g.isGrounded, g.mode != .land else { continue }
+            pendingReactions.removeValue(forKey: id)
+            lastReaction[id] = now
+            lastAnyReaction = now
+            if let name = a.kind.actions.first(where: { g.skin.extras[$0] != nil }) ?? (g.skin.extras["wave"] != nil ? "wave" : nil) {
+                g.playAction(name)
+            }
+            g.say(gitlabTitles ? a.detail : a.plain)
+            if debug { print("gitlab: \(g.skin.name) reacts to \(a.kind.rawValue)"); fflush(stdout) }
+            return
+        }
+    }
+
+    func connectGitLab() {
+        let host = gitlabHost
+        NSApp.activate(ignoringOtherApps: true)
+        while true {
+            let a = NSAlert()
+            a.messageText = "Connect to \(host)"
+            a.informativeText = """
+            Desk Gnomes needs a personal access token with the scope read_api. \
+            “Create Token…” opens GitLab with everything filled in: set an expiry date, click “Create token”, \
+            copy it and paste it here. It is stored in your Keychain and only used to read activity.
+            """
+            let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+            field.placeholderString = "glpat-…"
+            a.accessoryView = field
+            a.addButton(withTitle: "Connect")
+            a.addButton(withTitle: "Create Token…")
+            a.addButton(withTitle: "Cancel")
+            a.window.initialFirstResponder = field
+            let r = a.runModal()
+            if r == .alertSecondButtonReturn {
+                if let u = GitLabClient.tokenPage(host: host) { NSWorkspace.shared.open(u) }
+                continue
+            }
+            guard r == .alertFirstButtonReturn else { return }
+            let token = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            gitlabState = "Checking token…"
+            settings?.refresh()
+            Task { @MainActor in
+                do {
+                    let me = try await GitLabClient(host: host, token: token).currentUser()
+                    TokenStore.save(token, host: host)
+                    self.gitlabMe = me
+                    self.defaults.set(true, forKey: "gitlabEnabled")
+                    self.restartGitLab()
+                    if !self.skins.contains(where: { self.gitlabUser(for: $0) != nil }) {
+                        self.findOnGitLab { _ in }
+                    }
+                } catch {
+                    self.gitlabState = "Not connected"
+                    self.settings?.refresh()
+                    self.alert("Could not connect", error.localizedDescription)
+                }
+            }
+            return
+        }
+    }
+
+    func disconnectGitLab() {
+        TokenStore.delete(host: gitlabHost)
+        gitlabMe = nil
+        defaults.set(false, forKey: "gitlabEnabled")
+        restartGitLab()
+    }
+
+    /// Fill in GitLab usernames for characters that have none yet.
+    func findOnGitLab(progress: @escaping (String) -> Void) {
+        guard let token = gitlabToken else { progress("Connect first."); return }
+        let client = GitLabClient(host: gitlabHost, token: token)
+        var known: [String: String] = [:]
+        for s in skins { if let u = gitlabUser(for: s) { known[s.id] = u } }
+        let todo = skins.filter { known[$0.id] == nil && gitlabOverrides[$0.id] == nil }
+        Task { @MainActor in
+            let r = await NameMatcher.match(todo, client: client, known: known, progress: progress)
+            var m = self.gitlabOverrides
+            for (id, u) in r.found { m[id] = u }
+            self.gitlabOverrides = m
+            self.gitlabCandidates = r.ambiguous
+            self.watcher?.setUsers(self.watchedUsers())
+            let open = todo.count - r.found.count
+            progress("Linked \(r.found.count) of \(todo.count)." + (open > 0 ? " \(open) need a username from you." : ""))
+            self.settings?.refresh()
+        }
+    }
+
+    /// Plays a few made-up activities so people can see what GitLab reactions look like.
+    @objc func gitlabDemo() {
+        let linked = skins.filter { activeIDs.contains($0.id) }
+        guard !linked.isEmpty else { return }
+        let samples: [(ActivityKind, String)] = [
+            (.merged, "!42 gemergt 🍺 Demo-Feature"), (.pipelineFailed, "Pipeline rot 💥 demo main"),
+            (.approved, "LGTM 👍 !42"), (.tag, "Release v1.0.0 🎸"), (.pipelineFixed, "Wieder grün ✅ main"),
+        ]
+        for (i, (kind, text)) in samples.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 3) {
+                guard let s = linked.randomElement() else { return }
+                self.deliver(Activity(username: "", kind: kind, detail: text, plain: text), to: s.id, force: true)
+            }
+        }
+    }
+
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -417,6 +745,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             if !loadErrors.isEmpty {
                 menu.addItem(item("Pack Errors (\(loadErrors.count))…", #selector(showErrors)))
             }
+        }
+        if gitlabConnected {
+            let gl = item("GitLab Reactions", #selector(toggleGitLab))
+            gl.state = gitlabEnabled ? .on : .off
+            gl.toolTip = gitlabState
+            menu.addItem(gl)
         }
         menu.addItem(.separator())
         let ct = item("Click Through Gnomes", #selector(toggleClickThrough))
@@ -466,10 +800,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         stage.filter { !$0.skin.sayings.isEmpty && $0.isGrounded }.randomElement()?.say()
     }
 
+    @objc private func toggleGitLab() { gitlabEnabled.toggle(); settings?.refresh() }
+
     @objc private func toggleClickThrough() { clickThrough.toggle(); settings?.refresh() }
 
     @objc private func toggleHidden() {
         hidden.toggle()
+        watcher?.setPaused(hidden)
+        if hidden { pendingReactions = [:] }
         gnomes.forEach { $0.setVisible(!hidden) }
         if hidden {
             balls.forEach { $0.close() }

@@ -55,6 +55,46 @@ off), **Swap Someone Now**, **Everybody…** (all gnomes play an action, e.g. Da
 With the mouse: click a gnome to make it talk (or wave), drag it to pick it up, let go while moving
 to throw it.
 
+## GitLab reactions
+
+Gnomes can react to what the people behind them do on GitLab: a merged merge request means beer, a
+red pipeline headbanging, a release the guitar. Off until you connect.
+
+1. **Settings → GitLab → Connect…** → **Create Token…** opens GitLab with a token named
+   “Desk Gnomes” and the scope `read_api` filled in. Set an expiry date, create it, copy it, paste it
+   into the dialog. It is stored in the Keychain.
+2. **Who is who on GitLab:** each character needs the GitLab username of its person. **Find on GitLab**
+   fills in what it can find: the first name (or a known nickname such as Benny → Benjamin) plus the
+   username convention first letter + last name (Leon Tappe → `ltappe`). Where several people fit, the
+   one who works in the same projects as the others wins, but only with a clear lead; otherwise the
+   field suggests candidates and you type the username. A pack can also set `gitlab = "username"` in
+   `skin.toml`; the app's own entries win over it.
+3. Choose whether gnomes react to **only my own activity** or **everyone in the cast**, and which events.
+
+| GitLab event | Gnome plays (first one the character has) | Bubble |
+|---|---|---|
+| Pipeline failed | headbang, saw, smoke, vape, yawn | Pipeline rot 💥 project !MR |
+| Pipeline green again (same ref) | dance, sing, wave | Wieder grün ✅ |
+| Merge request merged (by that person) | beer, dance, wave | !123 gemergt 🍺 title |
+| Merge request approved | wave | LGTM 👍 !123 |
+| Merge request opened | vibecode, laptop, hack | Neuer MR: title |
+| Push to main/master (not merge commits) | hack, laptop, vibecode | → main: commit title |
+| Tag pushed | guitar, sing, dance | Release v1.2.3 🎸 |
+| Comment (once per thread and half hour) | talk, laptop, look | Kommentar zu title |
+| Issue opened / closed | yawn, look / bosseln, dance, wave | Neues Ticket: title / #12 erledigt |
+
+How it works: the app polls the GitLab API as you, one request at a time, so a full round over all
+watched people takes about a minute (`/users/:username/events`, and the pipelines of the projects a
+person pushed to in the last six hours, filtered by `username`). It starts from “now”, so old events
+never flood in. A person reacts at most every three minutes (the most important event wins), reactions
+start at least 15 s apart, and someone who is not on the desktop is brought on for it. It pauses while
+the gnomes are hidden or the screens sleep. **Try It** in the settings plays a few made-up reactions.
+
+You see only what your account may see on GitLab. Bubbles can leave out titles (“Show merge request,
+issue and project names”), and “Hide in screenshots and screen sharing” keeps them out of meetings.
+Showing colleagues' activity is a social thing too: ask them before you put their pipelines on your
+desktop.
+
 ## Behaviour
 
 - Standing surfaces are the bottom of each screen (above the Dock) and the visible top edges of other
@@ -80,6 +120,9 @@ DeskGnomes --extra bosseln                               # everyone plays an act
 DeskGnomes --install-pack ~/Downloads/pack.zip           # install a pack and exit
 DESK_GNOMES_DEBUG=1 DeskGnomes                           # print gnome states every 2 s
 DESK_GNOMES_SNAPSHOT=/tmp/settings.png DeskGnomes        # render the settings window to a PNG
+DESK_GNOMES_SNAPSHOT_PAGE=1 …                            #   … its GitLab page
+DESK_GNOMES_TOKEN=glpat-… DeskGnomes --gitlab-dry-run    # print what each linked person's recent events would trigger
+DeskGnomes --gitlab-demo                                 # play a few made-up GitLab reactions after start
 ```
 
 The binary inside the app is `/Applications/Desk Gnomes.app/Contents/MacOS/DeskGnomes`.

@@ -59,6 +59,8 @@ final class Skin {
     private(set) var anims: [String: Anim] = [:]
     private(set) var extras: [String: Extra] = [:]
     let sayings: [String]
+    /// GitLab username of the person behind the character (`gitlab = "..."` in skin.toml), if the pack says.
+    let gitlabUser: String?
     private let sheet: CGImage
     private var cache: [Int: CGImage] = [:]
 
@@ -78,6 +80,7 @@ final class Skin {
         anchorY = CGFloat(anchor.count > 1 ? anchor[1] : Double(frameH - 1))
         scale = CGFloat(min(8, max(1, toml["scale"]?.double ?? 2)))
         self.sayings = sayings(name)
+        gitlabUser = toml["gitlab"]?.string.flatMap { $0.isEmpty ? nil : $0 }
 
         let maxFrames = img.width / frameW
         for (k, v) in toml["animations"]?.table ?? [:] {

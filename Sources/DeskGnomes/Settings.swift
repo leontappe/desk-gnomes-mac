@@ -21,6 +21,22 @@ protocol SettingsModel: AnyObject {
     func installPack()
     func openPacksFolder()
     func reloadPacks()
+
+    var gitlabHost: String { get set }
+    var gitlabConnected: Bool { get }
+    var gitlabEnabled: Bool { get set }
+    var gitlabScope: Int { get set }
+    var gitlabTitles: Bool { get set }
+    var gitlabState: String { get }
+    var gitlabCandidates: [String: [String]] { get }
+    func gitlabKindEnabled(_ k: ActivityKind) -> Bool
+    func setGitLabKind(_ k: ActivityKind, _ on: Bool)
+    func gitlabUser(for skin: Skin) -> String?
+    func setGitLabUser(_ user: String?, for skinID: String)
+    func connectGitLab()
+    func disconnectGitLab()
+    func findOnGitLab(progress: @escaping (String) -> Void)
+    func gitlabDemo()
 }
 
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
@@ -42,6 +58,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let login = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
     private let loginHint = NSTextField(wrappingLabelWithString: "Move Desk Gnomes to the Applications folder to use this.")
     private let emptyHint = NSTextField(wrappingLabelWithString: "No character pack installed yet. Download one, e.g. the mittwald pack from GitLab as .zip, and install it with the button below.")
+    private let pageSwitch = NSSegmentedControl(labels: ["Desktop", "GitLab"], trackingMode: .selectOne, target: nil, action: nil)
+    private var desktopPage = NSStackView()
+    private var gitlabPage = NSStackView()
+    private let glHost = NSTextField(string: "")
+    private let glStatus = NSTextField(wrappingLabelWithString: "")
+    private let glConnect = NSButton(title: "Connect…", target: nil, action: nil)
+    private let glEnabled = NSButton(checkboxWithTitle: "React to GitLab activity", target: nil, action: nil)
+    private let glScope = NSPopUpButton()
+    private let glTitles = NSButton(checkboxWithTitle: "Show merge request, issue and project names in bubbles", target: nil, action: nil)
+    private var glKinds: [ActivityKind: NSButton] = [:]
+    private let glProgress = NSTextField(labelWithString: "")
+    private let peopleStack = NSStackView()
+    private var peopleIDs: [String] = []
+    private var peopleFields: [String: NSTextField] = [:]
     static let sizes: [(String, CGFloat)] = [("Small", 0.5), ("Normal", 1), ("Large", 1.5), ("Huge", 2)]
     static let rotations: [(String, Double)] = [("Never", 0), ("2 minutes", 2), ("5 minutes", 5), ("10 minutes", 10),
                                                  ("30 minutes", 30), ("hour", 60)]
@@ -148,21 +178,32 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         options.alignment = .top
         options.spacing = 24
 
-        let stack = NSStackView(views: [
-            intro,
+        desktopPage = NSStackView(views: [
             charsTitle, charsHint, emptyHint, grid, charButtons,
             optTitle, options,
             packTitle, packButtons,
-            footer,
         ])
+        desktopPage.orientation = .vertical
+        desktopPage.alignment = .leading
+        desktopPage.spacing = 8
+        desktopPage.setCustomSpacing(16, after: charButtons)
+        desktopPage.setCustomSpacing(2, after: charsTitle)
+        desktopPage.setCustomSpacing(18, after: options)
+        gitlabPage = buildGitLabPage()
+
+        pageSwitch.target = self
+        pageSwitch.action = #selector(pageChanged)
+        pageSwitch.selectedSegment = 0
+        let switchRow = NSStackView(views: [pageSwitch])
+        let stack = NSStackView(views: [intro, switchRow, desktopPage, gitlabPage, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
-        stack.setCustomSpacing(14, after: intro)
-        stack.setCustomSpacing(16, after: charButtons)
-        stack.setCustomSpacing(2, after: charsTitle)
-        stack.setCustomSpacing(18, after: options)
-        stack.setCustomSpacing(18, after: packButtons)
+        stack.setCustomSpacing(12, after: intro)
+        stack.setCustomSpacing(16, after: switchRow)
+        stack.setCustomSpacing(18, after: desktopPage)
+        stack.setCustomSpacing(18, after: gitlabPage)
+        gitlabPage.isHidden = true
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
@@ -172,6 +213,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             intro.widthAnchor.constraint(equalToConstant: 640),
+            switchRow.widthAnchor.constraint(equalTo: intro.widthAnchor),
             captureHint.widthAnchor.constraint(equalToConstant: 270),
             loginHint.widthAnchor.constraint(equalToConstant: 270),
             emptyHint.widthAnchor.constraint(equalToConstant: 640),
@@ -207,6 +249,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         beer.state = model.fridayBeer ? .on : .off
         clickThrough.state = model.clickThrough ? .on : .off
         hideCapture.state = model.hideFromCapture ? .on : .off
+        refreshGitLab(model)
         login.state = model.openAtLogin ? .on : .off
         login.isEnabled = model.canOpenAtLogin
         loginHint.isHidden = model.canOpenAtLogin
@@ -219,6 +262,195 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             w.setFrame(f, display: true)
         }
     }
+
+    // MARK: GitLab page
+
+    private func buildGitLabPage() -> NSStackView {
+        let title = sectionTitle("Gnomes react to what their people do on GitLab")
+        let explain = NSTextField(wrappingLabelWithString: "A merged merge request means beer, a red pipeline means headbanging, a release gets the guitar out. Desk Gnomes asks GitLab about once a minute with your own read-only token; nothing else leaves your Mac. Turn on “Hide in screenshots and screen sharing” if titles should stay private in meetings.")
+        explain.textColor = .secondaryLabelColor
+        explain.widthAnchor.constraint(equalToConstant: 640).isActive = true
+
+        glHost.placeholderString = "gitlab.example.com"
+        glHost.target = self
+        glHost.action = #selector(hostChanged)
+        glHost.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        glConnect.target = self
+        glConnect.action = #selector(connectClicked)
+        glStatus.textColor = .secondaryLabelColor
+        glStatus.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        let serverRow = NSStackView(views: [label("Server:"), glHost, glConnect, glStatus])
+        serverRow.spacing = 8
+
+        glEnabled.target = self
+        glEnabled.action = #selector(glOptionChanged(_:))
+        glTitles.target = self
+        glTitles.action = #selector(glOptionChanged(_:))
+        glScope.removeAllItems()
+        glScope.addItems(withTitles: ["only my own activity", "everyone in the cast"])
+        glScope.target = self
+        glScope.action = #selector(glScopeChanged)
+        let scopeRow = NSStackView(views: [glEnabled, label("for"), glScope])
+        scopeRow.spacing = 6
+
+        var rows: [[NSView]] = []
+        var row: [NSView] = []
+        for k in ActivityKind.allCases {
+            let b = NSButton(checkboxWithTitle: "\(k.title) → \(k.actions.first ?? "")", target: self, action: #selector(kindChanged(_:)))
+            b.identifier = NSUserInterfaceItemIdentifier(k.rawValue)
+            glKinds[k] = b
+            row.append(b)
+            if row.count == 2 { rows.append(row); row = [] }
+        }
+        if !row.isEmpty { rows.append(row + [NSGridCell.emptyContentView]) }
+        let kinds = NSGridView(views: rows)
+        kinds.rowSpacing = 4
+        kinds.columnSpacing = 24
+
+        let peopleTitle = sectionTitle("Who is who on GitLab")
+        let find = button("Find on GitLab", #selector(findClicked))
+        let demo = button("Try It", #selector(demoClicked))
+        glProgress.textColor = .secondaryLabelColor
+        let peopleButtons = NSStackView(views: [find, demo, glProgress])
+        peopleButtons.spacing = 8
+
+        peopleStack.orientation = .vertical
+        peopleStack.alignment = .leading
+        peopleStack.spacing = 4
+        peopleStack.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+        peopleStack.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(peopleStack)
+        let scroll = NSScrollView()
+        scroll.documentView = doc
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.drawsBackground = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            scroll.widthAnchor.constraint(equalToConstant: 640),
+            scroll.heightAnchor.constraint(equalToConstant: 190),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            peopleStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            peopleStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            peopleStack.topAnchor.constraint(equalTo: doc.topAnchor),
+            peopleStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+        ])
+
+        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, glTitles, peopleTitle, peopleButtons, scroll])
+        page.orientation = .vertical
+        page.alignment = .leading
+        page.spacing = 8
+        page.setCustomSpacing(2, after: title)
+        page.setCustomSpacing(12, after: explain)
+        page.setCustomSpacing(10, after: scopeRow)
+        page.setCustomSpacing(16, after: glTitles)
+        return page
+    }
+
+    private func refreshGitLab(_ model: SettingsModel) {
+        if window?.firstResponder !== glHost.currentEditor() { glHost.stringValue = model.gitlabHost }
+        glStatus.stringValue = model.gitlabState
+        glConnect.title = model.gitlabConnected ? "Disconnect" : "Connect…"
+        glEnabled.isEnabled = model.gitlabConnected
+        glEnabled.state = model.gitlabEnabled && model.gitlabConnected ? .on : .off
+        glScope.isEnabled = model.gitlabConnected
+        glScope.selectItem(at: min(1, max(0, model.gitlabScope)))
+        glTitles.state = model.gitlabTitles ? .on : .off
+        for (k, b) in glKinds { b.state = model.gitlabKindEnabled(k) ? .on : .off }
+
+        let ids = model.skins.map(\.id)
+        if ids != peopleIDs { rebuildPeople(model.skins) }
+        for s in model.skins {
+            guard let f = peopleFields[s.id] else { continue }
+            if window?.firstResponder !== f.currentEditor() { f.stringValue = model.gitlabUser(for: s) ?? "" }
+            if let c = model.gitlabCandidates[s.id], !c.isEmpty {
+                f.placeholderString = "maybe " + c.prefix(3).joined(separator: ", ")
+            } else {
+                f.placeholderString = "GitLab username"
+            }
+        }
+    }
+
+    private func rebuildPeople(_ skins: [Skin]) {
+        peopleStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        peopleFields = [:]
+        peopleIDs = skins.map(\.id)
+        let multiPack = Set(skins.map(\.pack)).count > 1
+        for s in skins {
+            let icon = NSImageView(image: s.icon(size: 22) ?? NSImage())
+            icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            let name = NSTextField(labelWithString: multiPack ? "\(s.displayName) · \(s.pack)" : s.displayName)
+            name.widthAnchor.constraint(equalToConstant: 140).isActive = true
+            let f = NSTextField(string: "")
+            f.placeholderString = "GitLab username"
+            f.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            f.cell?.sendsActionOnEndEditing = true
+            f.target = self
+            f.action = #selector(personChanged(_:))
+            f.identifier = NSUserInterfaceItemIdentifier(s.id)
+            peopleFields[s.id] = f
+            let hint = NSTextField(labelWithString: s.gitlabUser != nil ? "from the pack" : "")
+            hint.textColor = .tertiaryLabelColor
+            hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            let r = NSStackView(views: [icon, name, f, hint])
+            r.spacing = 8
+            peopleStack.addArrangedSubview(r)
+        }
+    }
+
+    func selectPage(_ i: Int) {
+        pageSwitch.selectedSegment = i
+        pageChanged()
+    }
+
+    @objc private func pageChanged() {
+        desktopPage.isHidden = pageSwitch.selectedSegment != 0
+        gitlabPage.isHidden = pageSwitch.selectedSegment != 1
+        refresh()
+    }
+
+    @objc private func hostChanged() { model?.gitlabHost = glHost.stringValue; refresh() }
+
+    @objc private func connectClicked() {
+        guard let model else { return }
+        if model.gitlabConnected { model.disconnectGitLab() } else { model.connectGitLab() }
+        refresh()
+    }
+
+    @objc private func glOptionChanged(_ sender: NSButton) {
+        guard let model else { return }
+        if sender === glEnabled { model.gitlabEnabled = sender.state == .on }
+        if sender === glTitles { model.gitlabTitles = sender.state == .on }
+        refresh()
+    }
+
+    @objc private func glScopeChanged() { model?.gitlabScope = glScope.indexOfSelectedItem; refresh() }
+
+    @objc private func kindChanged(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, let k = ActivityKind(rawValue: raw) else { return }
+        model?.setGitLabKind(k, sender.state == .on)
+    }
+
+    @objc private func personChanged(_ sender: NSTextField) {
+        guard let id = sender.identifier?.rawValue, let model,
+              let skin = model.skins.first(where: { $0.id == id }) else { return }
+        let v = sender.stringValue.trimmingCharacters(in: .whitespaces)
+        guard v != (model.gitlabUser(for: skin) ?? "") else { return }
+        model.setGitLabUser(v, for: id)
+    }
+
+    @objc private func findClicked() {
+        model?.findOnGitLab { [weak self] msg in
+            self?.glProgress.stringValue = msg
+            self?.refresh()
+        }
+    }
+
+    @objc private func demoClicked() { model?.gitlabDemo() }
 
     private func rebuildGrid(_ skins: [Skin]) {
         while grid.numberOfRows > 0 { grid.removeRow(at: 0) }
@@ -401,4 +633,9 @@ private final class CharacterCell: NSView {
 
     override func mouseDown(with event: NSEvent) { onToggle?() }
     override func accessibilityPerformPress() -> Bool { onToggle?(); return true }
+}
+
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
 }
