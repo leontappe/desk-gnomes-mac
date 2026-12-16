@@ -41,17 +41,13 @@ final class World {
         let raw = all.map(\.visibleFrame)
         guard let primaryH = all.first?.frame.maxY else { visible = raw; segments = []; return }
 
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        // visibleFrame keeps the Dock's strip reserved while the Dock is away (full screen apps);
-        // its window only is on screen while it shows.
-        let dockPID = dock.pid
-        let dockShown = dockPID == nil || info.contains {
-            ($0[kCGWindowOwnerPID as String] as? Int32) == dockPID && ($0[kCGWindowLayer as String] as? Int ?? 0) > 0
-        }
-        // Gnomes may use the strip: all of it while the Dock is away, the parts beside a bottom Dock otherwise.
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        // The Dock's presence shows in visibleFrame: the strip it reserves. (Its windows are not in the
+        // window list on every macOS version, and in full-screen spaces, where it may be away, gnomes
+        // are not shown anyway.) Gnomes may use the parts of the strip beside a bottom Dock.
         visible = raw.enumerated().map { idx, vf in
             let f = screens[idx]
-            if dockShown, vf.minX > f.minX + 1 || vf.maxX < f.maxX - 1 { return vf }   // Dock at the side
+            if vf.minX > f.minX + 1 || vf.maxX < f.maxX - 1 { return vf }   // Dock at the side
             return CGRect(x: f.minX, y: f.minY, width: f.width, height: vf.maxY - f.minY)
         }
 
@@ -71,7 +67,7 @@ final class World {
                 Segment(x0: x0, x1: x1, y: y, wid: -(idx + 1), leftKind: l, rightKind: r, winMinX: x0)
             }
             let dockTop = raw[idx].minY
-            guard dockShown, dockTop > vf.minY + 8 else {
+            guard dockTop > vf.minY + 8 else {
                 segs.append(floor(vf.minX, vf.maxX, y: vf.minY, left, right))
                 continue
             }
@@ -181,15 +177,8 @@ final class World {
 /// What can be told about the Dock without Accessibility access.
 @MainActor
 final class DockProbe {
-    private var cachedPID: pid_t?
     private var length: CGFloat = 0
     private var measured = Date.distantPast
-
-    var pid: pid_t? {
-        if let p = cachedPID, kill(p, 0) == 0 { return p }
-        cachedPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
-        return cachedPID
-    }
 
     /// Rough length of the Dock along the screen edge, from its settings and the running apps.
     func estimatedLength() -> CGFloat {
