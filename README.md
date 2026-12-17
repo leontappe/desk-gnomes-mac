@@ -135,7 +135,8 @@ desktop.
 ## Behaviour
 
 - Standing surfaces are the bottom of each screen (above the Dock) and the visible top edges of other
-  apps' windows. Window positions come from `CGWindowListCopyWindowInfo`, which needs no permission.
+  apps' windows. On a screen showing a full-screen app the Dock is away, so gnomes stand on the
+  bottom edge; when the Dock comes back up beneath one, it hops onto the Dock. Window positions come from `CGWindowListCopyWindowInfo`, which needs no permission.
 - At the end of a window top a gnome walks off and falls, peeks over the edge (`when = "edge"`
   actions) or turns around. Where another window covers the edge it turns around.
 - At a screen edge it may climb up (`climb`), hang below the menu bar (`hang`) and drop. Where a

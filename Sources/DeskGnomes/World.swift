@@ -42,11 +42,26 @@ final class World {
         guard let primaryH = all.first?.frame.maxY else { visible = raw; segments = []; return }
 
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var rects: [(wid: Int, rect: CGRect)] = []
+        for w in info {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
+                  let wid = w[kCGWindowNumber as String] as? Int,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: bd)
+            else { continue }
+            if let a = w[kCGWindowAlpha as String] as? Double, a < 0.1 { continue }
+            if r.width < 120 || r.height < 60 { continue }
+            // CoreGraphics uses a top-left origin on the primary screen.
+            rects.append((wid, CGRect(x: r.minX, y: primaryH - r.maxY, width: r.width, height: r.height)))
+        }
+        // visibleFrame keeps the Dock's strip even while a full-screen app hides the Dock.
+        let fullScreen = Self.fullScreenIndices(screens: screens, visible: raw, windows: rects.map(\.rect))
         // The Dock's presence shows in visibleFrame: the strip it reserves. (Its windows are not in the
-        // window list on every macOS version, and in full-screen spaces, where it may be away, gnomes
-        // are not shown anyway.) Gnomes may use the parts of the strip beside a bottom Dock.
+        // window list on every macOS version.) Gnomes may use the parts of the strip beside a bottom Dock.
         visible = raw.enumerated().map { idx, vf in
             let f = screens[idx]
+            if fullScreen.contains(idx) { return CGRect(x: f.minX, y: f.minY, width: f.width, height: vf.maxY - f.minY) }
             if vf.minX > f.minX + 1 || vf.maxX < f.maxX - 1 { return vf }   // Dock at the side
             return CGRect(x: f.minX, y: f.minY, width: f.width, height: vf.maxY - f.minY)
         }
@@ -66,7 +81,7 @@ final class World {
             func floor(_ x0: CGFloat, _ x1: CGFloat, y: CGFloat, _ l: EndKind, _ r: EndKind) -> Segment {
                 Segment(x0: x0, x1: x1, y: y, wid: -(idx + 1), leftKind: l, rightKind: r, winMinX: x0)
             }
-            let dockTop = raw[idx].minY
+            let dockTop = fullScreen.contains(idx) ? vf.minY : raw[idx].minY
             guard dockTop > vf.minY + 8 else {
                 segs.append(floor(vf.minX, vf.maxX, y: vf.minY, left, right))
                 continue
@@ -84,20 +99,6 @@ final class World {
             }
         }
 
-        var rects: [(wid: Int, rect: CGRect)] = []
-        for w in info {
-            guard (w[kCGWindowLayer as String] as? Int) == 0,
-                  let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
-                  let wid = w[kCGWindowNumber as String] as? Int,
-                  let bd = w[kCGWindowBounds as String] as? NSDictionary,
-                  let r = CGRect(dictionaryRepresentation: bd)
-            else { continue }
-            if let a = w[kCGWindowAlpha as String] as? Double, a < 0.1 { continue }
-            if r.width < 120 || r.height < 60 { continue }
-            // CoreGraphics uses a top-left origin on the primary screen.
-            rects.append((wid, CGRect(x: r.minX, y: primaryH - r.maxY, width: r.width, height: r.height)))
-        }
-
         // The list is ordered front to back: cut each window's top edge where a window in front covers it.
         for (k, (wid, r)) in rects.enumerated() {
             let top = r.maxY
@@ -111,6 +112,21 @@ final class World {
             segs += parts.filter { $0.x1 - $0.x0 >= 32 }
         }
         segments = segs
+    }
+
+    /// Screens showing a full-screen app: a window covers the whole width, from the bottom edge up to
+    /// (at least) the menu bar. A zoomed window stops above the Dock, so it does not count, and with the
+    /// Dock hidden there is no Dock floor to drop anyway. On screens with a notch, full-screen windows
+    /// end below it, i.e. about where the menu bar ends.
+    nonisolated static func fullScreenIndices(screens: [CGRect], visible: [CGRect], windows: [CGRect]) -> Set<Int> {
+        var out: Set<Int> = []
+        for (i, f) in screens.enumerated() where i < visible.count {
+            if windows.contains(where: { $0.minX <= f.minX + 1 && $0.maxX >= f.maxX - 1
+                                         && $0.minY <= f.minY + 1 && $0.maxY >= visible[i].maxY - 4 }) {
+                out.insert(i)
+            }
+        }
+        return out
     }
 
     private static func subtract(_ parts: [Segment], _ a: CGFloat, _ b: CGFloat) -> [Segment] {
