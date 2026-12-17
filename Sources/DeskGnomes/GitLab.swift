@@ -148,6 +148,22 @@ enum ActivityKind: String, CaseIterable {
     }
 
     var defaultEnabled: Bool { true }
+
+    /// For "Seit vorhin: 3× gemergt, …".
+    var tally: String {
+        switch self {
+        case .pipelineFailed: return "Pipeline rot"
+        case .pipelineFixed: return "wieder grün"
+        case .merged: return "gemergt"
+        case .approved: return "approved"
+        case .mrOpened: return "MR eröffnet"
+        case .pushMain: return "Push auf main"
+        case .tag: return "Release"
+        case .comment: return "Kommentar"
+        case .issueOpened: return "Ticket eröffnet"
+        case .issueClosed: return "Ticket zu"
+        }
+    }
 }
 
 struct Activity {
@@ -159,6 +175,8 @@ struct Activity {
     let plain: String
     /// The page on GitLab: merge request, issue, commit, tag or pipeline.
     var url: URL? = nil
+    /// When it happened on GitLab.
+    var at: Date? = nil
 }
 
 private func shorten(_ s: String, _ n: Int = 48) -> String {
@@ -417,7 +435,8 @@ final class GitLabWatcher {
             let created = (e["created_at"] as? String).flatMap { ISO8601DateFormatter.lenient($0) } ?? Date()
             guard created >= startedAt.addingTimeInterval(-120), isInteresting(event: e) else { continue }
             let info = try? await (e["project_id"] as? Int).asyncMap { try await self.project($0) }
-            guard let a = classify(event: e, project: info?.path, projectURL: info?.web ?? nil) else { continue }
+            guard var a = classify(event: e, project: info?.path, projectURL: info?.web ?? nil) else { continue }
+            a.at = created
             if a.kind == .comment {
                 // A review is many comments on one thing: react once per half hour and thread.
                 let key = "\(u)|\(e["project_id"] as? Int ?? 0)|\(e["target_title"] as? String ?? "")"
@@ -443,6 +462,7 @@ final class GitLabWatcher {
                 continue
             }
             let ref = p["ref"] as? String ?? ""
+            let when = (p["updated_at"] as? String).flatMap { ISO8601DateFormatter.lenient($0) }
             let key = "\(project):\(ref)"
             defer { pipelineSeen[id] = status }
             guard pipelineSeen[id] != status else { continue }
@@ -451,13 +471,13 @@ final class GitLabWatcher {
                 let name = try await projectName(project)
                 onActivity?(Activity(username: u, kind: .pipelineFailed,
                                      detail: "Pipeline rot 💥 \(pipelineRefName(ref, project: name))", plain: "Pipeline rot 💥",
-                                     url: (p["web_url"] as? String).flatMap(URL.init(string:))))
+                                     url: (p["web_url"] as? String).flatMap(URL.init(string:)), at: when))
             } else if status == "success", failedRefs.contains(key) {
                 failedRefs.remove(key)
                 let name = try await projectName(project)
                 onActivity?(Activity(username: u, kind: .pipelineFixed,
                                      detail: "Wieder grün ✅ \(pipelineRefName(ref, project: name))", plain: "Wieder grün ✅",
-                                     url: (p["web_url"] as? String).flatMap(URL.init(string:))))
+                                     url: (p["web_url"] as? String).flatMap(URL.init(string:)), at: when))
             }
         }
         if pipelineSeen.count > 2000 { pipelineSeen = [:] }

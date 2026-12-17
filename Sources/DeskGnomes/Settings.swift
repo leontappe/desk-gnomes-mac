@@ -29,6 +29,8 @@ protocol SettingsModel: AnyObject {
     var gitlabScope: Int { get set }
     var gitlabTitles: Bool { get set }
     var bubbleLinks: Bool { get set }
+    var catchUpMeetings: Bool { get set }
+    func meetingDemo()
     var gitlabState: String { get }
     var gitlabCandidates: [String: [String]] { get }
     var gitlabLog: [GitLabLogEntry] { get }
@@ -73,6 +75,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let glTitles = NSButton(checkboxWithTitle: "Show names in bubbles", target: nil, action: nil)
     private var glKinds: [ActivityKind: NSButton] = [:]
     private let glLinks = NSButton(checkboxWithTitle: "Click a bubble to open it in GitLab", target: nil, action: nil)
+    private let glMeetings = NSButton(checkboxWithTitle: "After a break, everyone catches up in a meeting 🗣", target: nil, action: nil)
     private var liveURLs: [URL?] = []
     private let glProgress = NSTextField(labelWithString: "")
     private let peopleStack = NSStackView()
@@ -305,6 +308,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glLinks.action = #selector(glOptionChanged(_:))
         let bubbleRow = NSStackView(views: [glTitles, glLinks])
         bubbleRow.spacing = 20
+        glMeetings.target = self
+        glMeetings.action = #selector(glOptionChanged(_:))
+        glMeetings.toolTip = "When the Mac was asleep or the gnomes paused for 5 minutes or more, what happened meanwhile is told in one meeting instead of one reaction after another."
+        let meetingRow = NSStackView(views: [glMeetings, button("Try a Meeting", #selector(meetingDemoClicked))])
+        meetingRow.spacing = 12
         glScope.removeAllItems()
         glScope.addItems(withTitles: ["only my own activity", "everyone in the cast"])
         glScope.target = self
@@ -394,7 +402,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         live.alignment = .leading
         live.spacing = 3
 
-        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, bubbleRow, liveTitle, liveStatus, live,
+        let page = NSStackView(views: [title, explain, serverRow, scopeRow, kinds, bubbleRow, meetingRow, liveTitle, liveStatus, live,
                                        peopleTitle, peopleButtons, scroll])
         page.orientation = .vertical
         page.alignment = .leading
@@ -402,7 +410,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         page.setCustomSpacing(2, after: title)
         page.setCustomSpacing(12, after: explain)
         page.setCustomSpacing(10, after: scopeRow)
-        page.setCustomSpacing(16, after: bubbleRow)
+        page.setCustomSpacing(6, after: bubbleRow)
+        page.setCustomSpacing(16, after: meetingRow)
         page.setCustomSpacing(2, after: liveTitle)
         page.setCustomSpacing(16, after: live)
         return page
@@ -418,6 +427,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glScope.selectItem(at: min(1, max(0, model.gitlabScope)))
         glTitles.state = model.gitlabTitles ? .on : .off
         glLinks.state = model.bubbleLinks ? .on : .off
+        glMeetings.state = model.catchUpMeetings ? .on : .off
         for (k, b) in glKinds { b.state = model.gitlabKindEnabled(k) ? .on : .off }
 
         let ids = model.skins.map(\.id)
@@ -524,6 +534,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if sender === glEnabled { model.gitlabEnabled = sender.state == .on }
         if sender === glTitles { model.gitlabTitles = sender.state == .on }
         if sender === glLinks { model.bubbleLinks = sender.state == .on }
+        if sender === glMeetings { model.catchUpMeetings = sender.state == .on }
         refresh()
     }
 
@@ -550,6 +561,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func demoClicked() { model?.gitlabDemo() }
+    @objc private func meetingDemoClicked() { model?.meetingDemo() }
 
     private func rebuildGrid(_ skins: [Skin]) {
         while grid.numberOfRows > 0 { grid.removeRow(at: 0) }

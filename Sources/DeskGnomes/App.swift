@@ -108,10 +108,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     private var logSeq = 0
     /// Log entries of "Try It" reactions: they skip the gap between reactions.
     private var demoEntries: Set<Int> = []
+
+    // Catch-up after a break: what happened meanwhile is told in one meeting instead of a long replay.
+    private var breakStart: Date?
+    private var resumeAt: Date?
+    private var catchUpUntil: Date?
+    private var backlog: [(activity: Activity, skinID: String, entry: Int)] = []
+    private var meeting: Meeting?
+
+    private struct Meeting {
+        var talk: [String: [(text: String, url: URL?)]]   // skin id → what is still to say
+        var order: [String]
+        var entries: [Int]
+        var gatherUntil: Double
+        var nextRound: Double = 0
+        var endAt: Double?
+        var closed = false
+    }
     private var lastReaction: [String: Double] = [:]
     private var lastAnyReaction = 0.0
     private(set) var gitlabCandidates: [String: [String]] = [:]
     private var demoAtStart = false
+    private var meetingDemoAtStart = false
+    private var catchUpTestAtStart = false
 
     private var extraPackDirs: [URL] = []
     private var startExtra: String?
@@ -127,6 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             case "--count": if let v = it.next(), let n = Int(v) { onScreen = n }
             case "--extra": startExtra = it.next()
             case "--gitlab-demo": demoAtStart = true
+            case "--meeting-demo": meetingDemoAtStart = true
+            case "--catch-up-test": catchUpTestAtStart = true
             default: break
             }
         }
@@ -254,6 +275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         set { defaults.set(newValue, forKey: "gitlabScope"); restartGitLab() }
     }
 
+    var catchUpMeetings: Bool {
+        get { defaults.object(forKey: "catchUpMeetings") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "catchUpMeetings") }
+    }
+
     var bubbleLinks: Bool {
         get { defaults.object(forKey: "bubbleLinks") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "bubbleLinks") }
@@ -350,16 +376,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         scheduleRotation()
         restartGitLab()
         let ws = NSWorkspace.shared.notificationCenter
-        ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.watcher?.setPaused(true) }
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.watcher?.setPaused(true)
+                    self?.beginBreak()
+                }
+            }
         }
-        ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.watcher?.setPaused(self.hidden)
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.watcher?.setPaused(self.hidden)
+                    if !self.hidden { self.endBreak() }
+                }
             }
         }
         if demoAtStart { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.gitlabDemo() } }
+        if meetingDemoAtStart { DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.meetingDemo() } }
+        if catchUpTestAtStart { DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.catchUpTest() } }
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
@@ -374,6 +410,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         if let snap = ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT"] {
             // Development aid: render the settings window into a PNG (no screen-recording permission needed).
             showSettings()
+            // The capture has no window background: render light so dark-mode text stays visible.
+            settings?.window?.appearance = NSAppearance(named: .aqua)
             if let page = ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT_PAGE"], let i = Int(page) { settings?.selectPage(i) }
             let delay = Double(ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT_DELAY"] ?? "") ?? 1
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -426,10 +464,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             rotate()
             scheduleRotation()
         }
+        if let until = catchUpUntil, Date() >= until { finishCatchUp() }
+        if meeting != nil { runMeeting(now) }
         if !pendingReactions.isEmpty { processReactions(now) }
         if greetings, now >= nextMeetCheck {
             nextMeetCheck = now + 1
-            checkMeetings()
+            checkEncounters()
         }
         if startExtraPending, let name = startExtra, gnomes.allSatisfy({ $0.mode != .fall }) {
             startExtraPending = false
@@ -476,10 +516,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         for g in stage where !cast.contains(g.skin.id) { hidden ? g.close() : g.leave() }
         gnomes.removeAll(where: \.isGone)
         var current = stage
-        let target = min(onScreen, cast.count)
-        while current.count > target, let g = current.last {
-            hidden ? g.close() : g.leave()
-            current.removeLast()
+        let inMeeting = Set(meeting?.order ?? [])
+        // A meeting may bring out more people than usual; they go home when it ends.
+        let target = max(min(onScreen, cast.count), current.filter { inMeeting.contains($0.skin.id) }.count)
+        while current.count > target, let i = current.lastIndex(where: { !inMeeting.contains($0.skin.id) }) {
+            hidden ? current[i].close() : current[i].leave()
+            current.remove(at: i)
         }
         let busy = Set(gnomes.map(\.skin.id))
         let waiting = skins.filter { cast.contains($0.id) && !busy.contains($0.id) }.shuffled()
@@ -505,6 +547,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
 
     /// One gnome leaves, someone from the cast who is waiting comes in.
     private func rotate() {
+        guard meeting == nil else { return }
         let busy = Set(gnomes.map(\.skin.id))
         let cast = Set(activeIDs)
         guard let next = skins.filter({ cast.contains($0.id) && !busy.contains($0.id) }).randomElement() else { return }
@@ -514,11 +557,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         settings?.refresh()
     }
 
-    private func spawn(_ skin: Skin) -> Gnome {
+    private func spawn(_ skin: Skin, at point: CGPoint? = nil) -> Gnome {
         let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
         let h = CGFloat(skin.frameH) * skin.scale * sizeFactor
         let margin = min(40, vf.width / 2 - 1)
-        let p = CGPoint(x: CGFloat.random(in: (vf.minX + margin)...(vf.maxX - margin)), y: vf.maxY - h)
+        let p = point ?? CGPoint(x: CGFloat.random(in: (vf.minX + margin)...(vf.maxX - margin)), y: vf.maxY - h)
         let g = Gnome(skin: skin, world: world, host: self, at: p, sizeFactor: sizeFactor)
         g.panel.ignoresMouseEvents = clickThrough
         if hidden { g.setVisible(false) }
@@ -526,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     }
 
     /// Two gnomes standing close together on the same surface sometimes wave at each other.
-    private func checkMeetings() {
+    private func checkEncounters() {
         let free = stage.filter { $0.isAvailable && $0.standsOn != nil }
         for (i, a) in free.enumerated() {
             for b in free[(i + 1)...] where a.standsOn == b.standsOn && abs(a.feet.x - b.feet.x) < 50 {
@@ -620,6 +663,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     private func react(to a: Activity, force: Bool = false) {
         guard let skin = skins.first(where: { gitlabUser(for: $0)?.lowercased() == a.username.lowercased() }) else {
             _ = log(a, skinID: nil, "no character linked")
+            return
+        }
+        // Right after a break: collect what happened during it, for the catch-up.
+        if let until = catchUpUntil, let resume = resumeAt, Date() < until, (a.at ?? Date()) < resume,
+           gitlabKindEnabled(a.kind) {
+            backlog.append((a, skin.id, log(a, skinID: skin.id, "saved for the catch-up")))
             return
         }
         deliver(a, to: skin.id, force: force)
@@ -771,21 +820,216 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     @objc func gitlabDemo() {
         let linked = skins.filter { activeIDs.contains($0.id) }
         guard !linked.isEmpty else { return }
-        // Made up, but the links go to this app's own project so clicking a bubble can be tried.
-        let repo = Self.releasesURL.deletingLastPathComponent().deletingLastPathComponent()
-        let samples: [(ActivityKind, String, URL)] = [
-            (.merged, "desk-gnomes-mac!42 gemergt 🍺 Demo-Feature", repo.appendingPathComponent("-/merge_requests")),
-            (.pipelineFailed, "Pipeline rot 💥 desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
-            (.approved, "LGTM 👍 desk-gnomes-mac!42", repo.appendingPathComponent("-/merge_requests")),
-            (.tag, "Release desk-gnomes-mac v1.0.0 🎸", Self.releasesURL),
-            (.pipelineFixed, "Wieder grün ✅ desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
-        ]
+        let samples = Array(demoSamples().prefix(5))
         for (i, (kind, text, url)) in samples.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 3) {
                 guard let s = linked.randomElement() else { return }
                 self.deliver(Activity(username: "", kind: kind, detail: text, plain: text, url: url), to: s.id, force: true)
             }
         }
+    }
+
+    // MARK: Catch-up meetings
+
+    private func beginBreak() {
+        if breakStart == nil { breakStart = Date() }
+    }
+
+    /// After at least five minutes away, the first GitLab round collects instead of reacting.
+    private func endBreak() {
+        guard let start = breakStart else { return }
+        breakStart = nil
+        guard watcher != nil, Date().timeIntervalSince(start) >= 300 else { return }
+        resumeAt = Date()
+        // A full round over all watched people takes about a minute.
+        catchUpUntil = Date().addingTimeInterval(90)
+        if debug { print("gitlab: catch-up after \(Int(Date().timeIntervalSince(start)))s away"); fflush(stdout) }
+    }
+
+    private func finishCatchUp() {
+        catchUpUntil = nil
+        resumeAt = nil
+        let items = backlog
+        backlog = []
+        var order: [String] = []
+        var groups: [String: [(activity: Activity, entry: Int)]] = [:]
+        for i in items {
+            if groups[i.skinID] == nil { order.append(i.skinID) }
+            groups[i.skinID, default: []].append((i.activity, i.entry))
+        }
+        guard !order.isEmpty else { return }
+        if catchUpMeetings, order.count >= 2, startMeeting(order.map { ($0, groups[$0]!) }) { return }
+        // One person, or no meeting: one reaction each that sums the break up.
+        for id in order {
+            let list = groups[id]!
+            let top = list.max { $0.activity.kind.priority < $1.activity.kind.priority }!.activity
+            for e in list { setLogStatus(e.entry, "summed up") }
+            deliver(Activity(username: top.username, kind: top.kind, detail: Self.summary(list.map(\.activity)),
+                             plain: Self.summary(list.map(\.activity)), url: top.url, at: top.at), to: id)
+        }
+    }
+
+    /// "Seit vorhin: 3× gemergt, 1× Pipeline rot, 5× Kommentar"
+    private static func summary(_ list: [Activity]) -> String {
+        var counts: [ActivityKind: Int] = [:]
+        for a in list { counts[a.kind, default: 0] += 1 }
+        let parts = counts.sorted { $0.key.priority != $1.key.priority ? $0.key.priority > $1.key.priority : $0.value > $1.value }
+            .map { "\($0.value)× \($0.key.tally)" }
+        return "Seit vorhin: " + parts.joined(separator: ", ") + (list.count >= 5 ? " 🙈" : "")
+    }
+
+    /// Gathers the people in the middle of the main screen. False if there is no floor to meet on.
+    private func startMeeting(_ groups: [(id: String, list: [(activity: Activity, entry: Int)])], demo: Bool = false) -> Bool {
+        let people = Array(groups.sorted { $0.list.count > $1.list.count }.prefix(6))
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return false }
+        let center = CGPoint(x: screen.frame.midX, y: screen.visibleFrame.midY)
+        let vf = world.visibleFrame(at: center)
+        guard let floor = world.floor(x: center.x, in: vf) else { return false }
+
+        let n = people.count
+        let room = max(0, floor.x1 - floor.x0 - 40)
+        let spacing = min(72 * sizeFactor, n > 1 ? room / CGFloat(n - 1) : 0)
+        let mid = min(max(center.x, floor.x0 + 20 + spacing * CGFloat(n - 1) / 2), floor.x1 - 20 - spacing * CGFloat(n - 1) / 2)
+        let spots = (0..<n).map { mid + (CGFloat($0) - CGFloat(n - 1) / 2) * spacing }
+
+        // Who already stands on that floor walks over (in their left-to-right order); the rest drops in.
+        let standing = people.filter { p in stage.contains { $0.skin.id == p.id && $0.standsOn == floor.wid } }
+            .sorted { a, b in
+                let xa = stage.first { $0.skin.id == a.id }?.feet.x ?? 0
+                let xb = stage.first { $0.skin.id == b.id }?.feet.x ?? 0
+                return xa < xb
+            }
+        let others = people.filter { p in !standing.contains { $0.id == p.id } }
+        var talk: [String: [(text: String, url: URL?)]] = [:]
+        var order: [String] = []
+        var entries: [Int] = []
+        let lineup = standing + others
+        for (i, p) in lineup.enumerated() {
+            guard let skin = skins.first(where: { $0.id == p.id }) else { continue }
+            order.append(p.id)
+            let acts = p.list.map(\.activity)
+            let details = p.list.sorted { $0.activity.kind.priority > $1.activity.kind.priority }.prefix(5)
+                .map { (text: gitlabTitles ? $0.activity.detail : $0.activity.plain, url: $0.activity.url) }
+            talk[p.id] = [(Self.summary(acts), p.list.first?.activity.url)] + details
+            entries += p.list.map(\.entry)
+            pendingReactions.removeValue(forKey: p.id)
+            let x = spots[i]
+            if let g = stage.first(where: { $0.skin.id == p.id }), g.standsOn == floor.wid {
+                g.joinMeeting(at: x)
+            } else {
+                stage.first { $0.skin.id == p.id }?.leave()
+                let g = spawn(skin, at: CGPoint(x: x, y: floor.y + 160))
+                gnomes.append(g)
+                g.joinMeeting(at: x)
+            }
+        }
+        for e in entries { setLogStatus(e, demo ? "demo, in the meeting" : "in the catch-up meeting") }
+        meeting = Meeting(talk: talk, order: order, entries: entries, gatherUntil: CACurrentMediaTime() + 25)
+        if debug { print("gitlab: catch-up meeting with \(order.joined(separator: ", "))"); fflush(stdout) }
+        syncGnomes()
+        return true
+    }
+
+    private func runMeeting(_ now: Double) {
+        guard var m = meeting else { return }
+        let present = m.order.compactMap { id in stage.first { $0.skin.id == id } }
+        if present.isEmpty { endMeeting(); return }
+        if m.nextRound == 0 {
+            // Wait until everyone has arrived (or 25 s), then everybody talks at once.
+            guard present.allSatisfy(\.isInMeeting) || now > m.gatherUntil else { return }
+            m.nextRound = now + 0.6
+        }
+        if now >= m.nextRound, !m.closed {
+            var spoke = false
+            for (i, id) in m.order.enumerated() {
+                guard var lines = m.talk[id], !lines.isEmpty,
+                      let g = present.first(where: { $0.skin.id == id }), g.isInMeeting else { continue }
+                let line = lines.removeFirst()
+                m.talk[id] = lines
+                // Neighbours' bubbles at three heights, so they overlap less.
+                g.meetingSay(line.text, url: line.url, lift: CGFloat(i % 3) * 44, seconds: 3.6)
+                spoke = true
+            }
+            if spoke {
+                m.nextRound = now + 3.4 + Double.random(in: 0...0.6)
+            } else {
+                m.closed = true
+                let closers = ["Gut, dass wir mal drüber geredet haben.", "Okay, das war das Daily.",
+                               "Können wir das nächste Mal per Mail machen?", "Zurück an die Arbeit!"]
+                present.filter(\.isInMeeting).randomElement()?
+                    .meetingSay(closers.randomElement()!, url: nil, lift: 0, seconds: 3)
+                m.endAt = now + 3.5
+            }
+        }
+        meeting = m
+        if let end = m.endAt, now >= end { endMeeting() }
+    }
+
+    private func endMeeting() {
+        guard let m = meeting else { return }
+        meeting = nil
+        let now = CACurrentMediaTime()
+        for g in stage where m.order.contains(g.skin.id) {
+            g.leaveMeeting()
+            lastReaction[g.skin.id] = now
+        }
+        for e in m.entries {
+            if let i = gitlabLog.firstIndex(where: { $0.id == e }), gitlabLog[i].status.contains("meeting") {
+                setLogStatus(e, gitlabLog[i].status.hasPrefix("demo") ? "demo, told in the meeting" : "told in the meeting")
+            }
+        }
+        syncGnomes()
+    }
+
+    /// Development aid: runs the real catch-up path (react → backlog → meeting) with made-up
+    /// activities of linked people, dated ten minutes back, as if the Mac had just woken up.
+    private func catchUpTest() {
+        resumeAt = Date()
+        catchUpUntil = Date().addingTimeInterval(5)
+        let linked = skins.filter { activeIDs.contains($0.id) && gitlabUser(for: $0) != nil }.shuffled().prefix(4)
+        for s in linked {
+            for (kind, text, url) in demoSamples().shuffled().prefix(Int.random(in: 1...4)) {
+                react(to: Activity(username: gitlabUser(for: s)!, kind: kind, detail: text, plain: text, url: url,
+                                   at: Date().addingTimeInterval(-600)))
+            }
+        }
+        // Happened after the wake-up: must not go into the meeting.
+        if let s = linked.first {
+            react(to: Activity(username: gitlabUser(for: s)!, kind: .approved, detail: "LGTM 👍 after wake-up", plain: "LGTM",
+                               at: Date().addingTimeInterval(5)))
+        }
+    }
+
+    /// A meeting with made-up activities, to see what a catch-up looks like.
+    func meetingDemo() {
+        guard meeting == nil else { return }
+        let cast = skins.filter { activeIDs.contains($0.id) }.shuffled()
+        guard cast.count >= 2 else { return }
+        var groups: [(id: String, list: [(activity: Activity, entry: Int)])] = []
+        for s in cast.prefix(Int.random(in: 3...min(5, cast.count))) {
+            var list: [(activity: Activity, entry: Int)] = []
+            for (kind, text, url) in demoSamples().shuffled().prefix(Int.random(in: 2...5)) {
+                let a = Activity(username: gitlabUser(for: s) ?? s.name, kind: kind, detail: text, plain: text, url: url)
+                list.append((a, log(a, skinID: s.id, "demo, saved for the meeting")))
+            }
+            groups.append((s.id, list))
+        }
+        _ = startMeeting(groups, demo: true)
+    }
+
+    private func demoSamples() -> [(ActivityKind, String, URL)] {
+        // Made up, but the links go to this app's own project so clicking a bubble can be tried.
+        let repo = Self.releasesURL.deletingLastPathComponent().deletingLastPathComponent()
+        return [
+            (.merged, "desk-gnomes-mac!42 gemergt 🍺 Demo-Feature", repo.appendingPathComponent("-/merge_requests")),
+            (.pipelineFailed, "Pipeline rot 💥 desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
+            (.approved, "LGTM 👍 desk-gnomes-mac!42", repo.appendingPathComponent("-/merge_requests")),
+            (.tag, "Release desk-gnomes-mac v1.0.0 🎸", Self.releasesURL),
+            (.pipelineFixed, "Wieder grün ✅ desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
+            (.comment, "Kommentar in desk-gnomes-mac zu Bessere Gnome", repo.appendingPathComponent("-/merge_requests")),
+            (.issueClosed, "desk-gnomes-mac#7 erledigt ✔︎ Gnome zu leise", repo.appendingPathComponent("-/issues")),
+            (.mrOpened, "Neuer MR in desk-gnomes-mac: Mehr Bier", repo.appendingPathComponent("-/merge_requests")),
+        ]
     }
 
     // MARK: Menu
@@ -811,9 +1055,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             }
             chars.submenu = sub
             menu.addItem(chars)
+            let meet = item("Hold a Meeting", #selector(meetingDemoAction))
+            meet.isEnabled = meeting == nil
+            meet.toolTip = "Everyone catches up at once (made-up activities)"
             let swap = item("Swap Someone Now", #selector(swapNow))
             swap.isEnabled = activeIDs.count > stage.count
             menu.addItem(swap)
+            menu.addItem(meet)
 
             let names = Set(stage.flatMap { $0.skin.extras.keys }).sorted()
             if !names.isEmpty {
@@ -878,6 +1126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     }
 
     @objc private func swapNow() { rotate(); scheduleRotation() }
+    @objc private func meetingDemoAction() { meetingDemo() }
 
     @objc private func playAction(_ sender: NSMenuItem) {
         guard let n = sender.representedObject as? String else { return }
@@ -894,6 +1143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
 
     @objc private func toggleHidden() {
         hidden.toggle()
+        if hidden { beginBreak() } else { endBreak() }
         watcher?.setPaused(hidden)
         if hidden {
             for (_, (_, _, entry)) in pendingReactions { setLogStatus(entry, "dropped, gnomes hidden") }

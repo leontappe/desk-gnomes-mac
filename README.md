@@ -96,6 +96,17 @@ pipelines don't, since they run under the name of whoever owns the schedule or t
 start at least 15 s apart, and someone who is not on the desktop is brought on for it. It pauses while
 the gnomes are hidden or the screens sleep. **Try It** in the settings plays a few made-up reactions.
 
+**Catch-up meetings.** After a break of five minutes or more (Mac asleep, screens off, gnomes paused),
+the first round of checks (about a minute) collects what happened meanwhile instead of replaying it
+reaction by reaction. If two or more people were busy, they meet in the middle of the main screen:
+whoever already stands there walks over, the others drop in, and then everybody talks at once: first a
+summary (“Seit vorhin: 3× gemergt, 1× Pipeline rot, 5× Kommentar 🙈”), then up to five details each,
+bubbles at staggered heights and clickable like any other. Someone closes the meeting and everyone goes
+back to what they were doing; people who only came for the meeting leave again. With only one busy
+person, or with “After a break, everyone catches up in a meeting” switched off, each person gets one
+reaction with the summary. **Try a Meeting** in the settings and **Hold a Meeting** in the menu show
+one with made-up activities.
+
 The **Live** section of the GitLab page shows the last check and the five most recent activities with
 what became of them: *played …*, *queued* (waiting for the person's cooldown or for the gnome to land),
 *replaced by …* / *skipped* (a more important event of the same person won), *switched off*,
@@ -134,6 +145,8 @@ DESK_GNOMES_SNAPSHOT=/tmp/settings.png DeskGnomes        # render the settings w
 DESK_GNOMES_SNAPSHOT_PAGE=1 …                            #   … its GitLab page
 DESK_GNOMES_TOKEN=glpat-… DeskGnomes --gitlab-dry-run    # print what each linked person's recent events would trigger
 DeskGnomes --gitlab-demo                                 # play a few made-up GitLab reactions after start
+DeskGnomes --meeting-demo                                # hold a catch-up meeting with made-up activities
+DeskGnomes --catch-up-test                               # run the wake-up path: backlog → meeting
 ```
 
 The binary inside the app is `/Applications/Desk Gnomes.app/Contents/MacOS/DeskGnomes`.

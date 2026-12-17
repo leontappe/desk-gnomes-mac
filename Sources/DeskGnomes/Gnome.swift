@@ -16,7 +16,7 @@ protocol GnomeHost: AnyObject {
 
 @MainActor
 final class Gnome {
-    enum Mode { case idle, walk, sit, extra, fall, drag, land, climb, hang, leaving }
+    enum Mode { case idle, walk, sit, extra, fall, drag, land, climb, hang, leaving, meeting }
 
     let skin: Skin
     private unowned let world: World
@@ -44,6 +44,10 @@ final class Gnome {
     private var supportWID: Int?
     private var supportOffset: CGFloat = 0
     private var walkingOff = false
+    /// Where to stand for a meeting; set while walking there and during the meeting.
+    private(set) var meetingTarget: CGFloat?
+    /// Extra height for the speech bubble, so neighbours in a meeting don't cover each other completely.
+    private var bubbleLift: CGFloat = 0
     private var wallSide: CGFloat = 0
     private var extra: Extra?
     private var propFired = false
@@ -78,7 +82,8 @@ final class Gnome {
     var feet: CGPoint { CGPoint(x: x, y: y) }
     var standsOn: Int? { isGrounded ? supportWID : nil }
     /// Free for a spontaneous interaction (not busy with an action, not in the air).
-    var isAvailable: Bool { mode == .idle || mode == .walk || mode == .sit }
+    var isAvailable: Bool { meetingTarget == nil && (mode == .idle || mode == .walk || mode == .sit) }
+    var isInMeeting: Bool { mode == .meeting }
 
     init(skin: Skin, world: World, host: GnomeHost, at p: CGPoint, sizeFactor: CGFloat) {
         self.skin = skin
@@ -191,11 +196,60 @@ final class Gnome {
     // MARK: Modes
 
     private func startIdle() {
+        if meetingTarget != nil { goToMeeting(); return }
         mode = .idle
         extra = nil
         view.mirrored = false
         modeTime = Double.random(in: 2...6) / lively
         playAnim("idle")
+    }
+
+    // MARK: Meetings
+
+    /// Walk to x on the current surface and stay there until `leaveMeeting()`.
+    func joinMeeting(at targetX: CGFloat) {
+        meetingTarget = targetX
+        if isGrounded { goToMeeting() }   // otherwise after landing (startIdle)
+    }
+
+    private func goToMeeting() {
+        guard let t = meetingTarget else { return }
+        extra = nil
+        if abs(t - x) < 4 { arriveAtMeeting(); return }
+        mode = .walk
+        dir = t > x ? 1 : -1
+        walkingOff = false
+        view.mirrored = dir < 0
+        playAnim("walk")
+    }
+
+    private func arriveAtMeeting() {
+        mode = .meeting
+        extra = nil
+        view.mirrored = false
+        playAnim("idle")
+    }
+
+    /// Say something in the meeting, gesturing with the talk action when the character has one.
+    func meetingSay(_ text: String, url: URL?, lift: CGFloat, seconds: Double) {
+        guard mode == .meeting else { return }
+        bubbleLift = lift
+        if let talk = skin.extras["talk"] {
+            extra = talk
+            propFired = true
+            play(row: talk.row, frames: talk.sequence(), ms: talk.ms, loop: false) { [weak self] in
+                guard let self, self.meetingTarget != nil else { return }
+                self.extra = nil
+                if self.mode == .meeting { self.playAnim("idle") }
+            }
+        }
+        say(text, url: url, seconds: seconds)
+    }
+
+    func leaveMeeting() {
+        meetingTarget = nil
+        bubbleLift = 0
+        if mode == .meeting || mode == .walk { startIdle() }
     }
 
     private func startWalk(_ d: CGFloat, duration: Double? = nil) {
@@ -337,6 +391,8 @@ final class Gnome {
             guard ride() else { startFall(vx: 0, vy: 0); break }
             modeTime -= dt
             if modeTime <= 0 { decide() }
+        case .meeting:
+            if !ride() { startFall(vx: 0, vy: 0) }
         case .extra, .land:
             if !ride() { startFall(vx: 0, vy: 0) }
         case .walk:
@@ -386,6 +442,16 @@ final class Gnome {
 
     private func updateWalk(_ dt: Double) {
         guard let seg = currentSegment() else { startFall(vx: 0, vy: 0); return }
+        if let t = meetingTarget {
+            // Straight to the meeting: stop at the spot, or wherever the surface ends.
+            let step = walkSpeed * CGFloat(dt)
+            if abs(t - x) <= step { x = t; arriveAtMeeting(); return }
+            let nx = x + dir * step
+            if nx < seg.x0 + halfBody || nx > seg.x1 - halfBody { arriveAtMeeting(); return }
+            x = nx
+            supportOffset = x - seg.winMinX
+            return
+        }
         let nx = x + dir * walkSpeed * CGFloat(dt)
         let kind = dir < 0 ? seg.leftKind : seg.rightKind
         let end = dir < 0 ? seg.x0 : seg.x1
@@ -506,12 +572,13 @@ final class Gnome {
         }
     }
 
-    func say(_ text: String? = nil, url: URL? = nil) {
+    func say(_ text: String? = nil, url: URL? = nil, seconds: Double? = nil) {
         guard panel.isVisible, !isLeaving, let t = text ?? skin.sayings.randomElement() else { return }
         bubble?.close()
+        if mode != .meeting { bubbleLift = 0 }
         let link = (host?.bubbleLinks ?? false) ? url : nil
         // Linked bubbles stay longer: there is something to click.
-        let b = Bubble(text: t, seconds: 4 + Double(t.count) * 0.05 + (link != nil ? 4 : 0), url: link)
+        let b = Bubble(text: t, seconds: seconds ?? (4 + Double(t.count) * 0.05 + (link != nil ? 4 : 0)), url: link)
         bubble = b
         sayingIn = Double.random(in: host?.sayingInterval ?? 45...180)
         place()
@@ -525,7 +592,7 @@ final class Gnome {
         let o = NSPoint(x: round(x - ax * px), y: round(y - footOffset))
         if panel.frame.origin != o { panel.setFrameOrigin(o) }
         if let b = bubble {
-            b.follow(centerX: x, top: o.y + h - 2 * px, within: world.visibleFrame(at: CGPoint(x: x, y: y + 1)))
+            b.follow(centerX: x, top: o.y + h - 2 * px + bubbleLift, within: world.visibleFrame(at: CGPoint(x: x, y: y + 1)))
         }
     }
 
