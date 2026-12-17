@@ -20,8 +20,9 @@ enum Main {
         }
         if let i = args.firstIndex(of: "--install-pack"), i + 1 < args.count {
             do {
-                let name = try PackLoader.install(from: URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath))
-                print("installed pack \(name) into \(PackLoader.packsDir.appendingPathComponent(name).path)")
+                let (name, kept) = try PackLoader.install(from: URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath))
+                print("installed pack \(name) into \(PackLoader.packsDir.appendingPathComponent(name).path)"
+                      + (kept > 0 ? ", kept \(kept) of your own sayings" : ""))
                 exit(0)
             } catch {
                 FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
@@ -416,6 +417,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         RunLoop.main.add(t, forMode: .common)
         timer = t
 
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["DESK_GNOMES_SAYINGS_SELFTEST"] != nil {
+            showSettings()
+            settings?.selectPage(2)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                self.settings?.sayingsSelfTest { exit(0) }
+            }
+            return
+        }
+        #endif
         if let snap = ProcessInfo.processInfo.environment["DESK_GNOMES_SNAPSHOT"] {
             // Development aid: render the settings window into a PNG (no screen-recording permission needed).
             showSettings()
@@ -463,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         // 0.5 ms per query: 15 times a second keeps gnomes on moving windows without lag.
         if tickCount % 2 == 0 { world.refresh() }
         for g in gnomes { g.tick(dt) }
+        if pendingLine != nil { sayPendingLine() }
         if gnomes.contains(where: \.isGone) {
             gnomes.removeAll(where: \.isGone)
             syncGnomes()
@@ -1073,6 +1085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.addItem(item("Settings…", #selector(openSettings), key: ","))
+        if !skins.isEmpty { menu.addItem(item("Sayings…", #selector(openSayings))) }
         menu.addItem(.separator())
 
         if skins.isEmpty {
@@ -1149,6 +1162,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         settings?.show()
     }
 
+    @objc private func openSayings() {
+        showSettings()
+        settings?.selectPage(2)
+    }
+
+    // MARK: Sayings editor
+
+    func saveSayings(_ file: SayingsFile, pack: String) throws -> URL {
+        guard let dir = skins.first(where: { $0.pack == pack })?.packDir else {
+            throw TOMLError(description: "the pack “\(pack)” is not loaded")
+        }
+        let url = try file.save(packDir: dir)
+        // Only installed packs get replaced by an update; a pack folder given with --pack is the user's own.
+        if PackLoader.isInstalled(dir) { try? PackLoader.rememberSayings(file, pack: pack) }
+        // Running gnomes pick the new lines up right away.
+        for s in skins where s.pack == pack { s.sayings = file.lines(for: s.name) }
+        return url
+    }
+
+    /// A line to say as soon as its gnome stands somewhere, for “Say It” in the sayings editor.
+    private var pendingLine: (id: String, text: String, until: Double)?
+
+    func trySaying(_ text: String, skinID: String?) {
+        guard !hidden else { return }
+        if let id = skinID ?? stage.filter({ $0.isGrounded && $0.mode != .land }).randomElement()?.skin.id
+            ?? stage.randomElement()?.skin.id ?? skins.randomElement()?.id {
+            if !stage.contains(where: { $0.skin.id == id }) { bringOn(id) }
+            pendingLine = (id, text, CACurrentMediaTime() + 20)
+            sayPendingLine()
+        }
+    }
+
+    private func sayPendingLine() {
+        guard let p = pendingLine else { return }
+        if CACurrentMediaTime() > p.until { pendingLine = nil; return }
+        guard let g = stage.first(where: { $0.skin.id == p.id }) else { return }
+        guard g.isGrounded, g.mode != .land, !g.isInMeeting else { return }
+        pendingLine = nil
+        g.say(p.text)
+    }
+
     var onStageIDs: Set<String> { Set(stage.map(\.skin.id)) }
 
     @objc private func bringOnAction(_ sender: NSMenuItem) {
@@ -1206,13 +1260,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let name = try PackLoader.install(from: url)
+            let (name, kept) = try PackLoader.install(from: url)
             reloadPacks()
             let newIDs = skins.filter { $0.pack == name }.map(\.id)
             let missing = newIDs.filter { !activeIDs.contains($0) }
             if !missing.isEmpty { activeIDs = activeIDs + missing }
             alert("Pack “\(name)” installed",
-                  "\(newIDs.count) characters joined the cast. In the settings you choose who takes turns, how many are out at once and more.")
+                  "\(newIDs.count) characters joined the cast. In the settings you choose who takes turns, how many are out at once and more."
+                  + (kept > 0 ? "\n\n\(kept) of your own sayings were not in the new version and were kept." : ""))
             showSettings()
         } catch {
             alert("Could not install the pack", error.localizedDescription)

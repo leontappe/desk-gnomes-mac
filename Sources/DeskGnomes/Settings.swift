@@ -43,6 +43,9 @@ protocol SettingsModel: AnyObject {
     func disconnectGitLab()
     func findOnGitLab(progress: @escaping (String) -> Void)
     func gitlabDemo()
+
+    func saveSayings(_ file: SayingsFile, pack: String) throws -> URL
+    func trySaying(_ text: String, skinID: String?)
 }
 
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
@@ -64,9 +67,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let login = NSButton(checkboxWithTitle: "Open at login", target: nil, action: nil)
     private let loginHint = NSTextField(wrappingLabelWithString: "Move Desk Gnomes to the Applications folder to use this.")
     private let emptyHint = NSTextField(wrappingLabelWithString: "No character pack installed yet. Download one, e.g. the mittwald pack from GitLab as .zip, and install it with the button below.")
-    private let pageSwitch = NSSegmentedControl(labels: ["Desktop", "GitLab"], trackingMode: .selectOne, target: nil, action: nil)
+    private let pageSwitch = NSSegmentedControl(labels: ["Desktop", "GitLab", "Sayings"], trackingMode: .selectOne, target: nil, action: nil)
     private var desktopPage = NSStackView()
     private var gitlabPage = NSStackView()
+    private var sayingsPage: SayingsPage!
     private let glHost = NSTextField(string: "")
     private let glStatus = NSTextField(wrappingLabelWithString: "")
     private let glConnect = NSButton(title: "Connect…", target: nil, action: nil)
@@ -207,12 +211,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         desktopPage.setCustomSpacing(2, after: charsTitle)
         desktopPage.setCustomSpacing(18, after: options)
         gitlabPage = buildGitLabPage()
+        sayingsPage = SayingsPage(model: model!)
 
         pageSwitch.target = self
         pageSwitch.action = #selector(pageChanged)
         pageSwitch.selectedSegment = 0
         let switchRow = NSStackView(views: [pageSwitch])
-        let stack = NSStackView(views: [intro, switchRow, desktopPage, gitlabPage, footer])
+        let stack = NSStackView(views: [intro, switchRow, desktopPage, gitlabPage, sayingsPage, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -220,7 +225,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         stack.setCustomSpacing(16, after: switchRow)
         stack.setCustomSpacing(18, after: desktopPage)
         stack.setCustomSpacing(18, after: gitlabPage)
+        stack.setCustomSpacing(18, after: sayingsPage)
         gitlabPage.isHidden = true
+        sayingsPage.isHidden = true
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 18, right: 20)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
@@ -268,6 +275,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         hideCapture.state = model.hideFromCapture ? .on : .off
         refreshGitLab(model)
         refreshLive()
+        if !sayingsPage.isHidden { sayingsPage.refresh() }
         login.state = model.openAtLogin ? .on : .off
         login.isEnabled = model.canOpenAtLogin
         loginHint.isHidden = model.canOpenAtLogin
@@ -504,6 +512,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    #if DEBUG
+    func sayingsSelfTest(done: @escaping () -> Void) { sayingsPage.selfTest(done: done) }
+    #endif
+
     func selectPage(_ i: Int) {
         pageSwitch.selectedSegment = i
         pageChanged()
@@ -518,6 +530,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func pageChanged() {
         desktopPage.isHidden = pageSwitch.selectedSegment != 0
         gitlabPage.isHidden = pageSwitch.selectedSegment != 1
+        let wasHidden = sayingsPage.isHidden
+        sayingsPage.isHidden = pageSwitch.selectedSegment != 2
+        if wasHidden && !sayingsPage.isHidden { sayingsPage.reloadFromDisk() }
         refresh()
     }
 

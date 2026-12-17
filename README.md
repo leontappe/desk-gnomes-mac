@@ -48,6 +48,18 @@ too full to show the icon.
 | Hide in screenshots and screen sharing | Keeps gnomes out of captures; not every app respects this, so use *Pause and Hide* before presenting |
 | Open at login | Start automatically (the app must be in Applications) |
 
+## Sayings
+
+**Settings → Sayings** (or **Sayings…** in the menu) is an editor for catchphrases. Pick a character or
+*Everyone* (lines any character may say), add lines, double-click one to change it, and try it with
+**Say It**: the character walks on (if it isn't out already) and says the line. Every change is saved
+straight into the pack's `sayings.toml`, in the pack's own layout, so the file can go into a merge
+request for the pack as it is (**Show File**). Running gnomes use new lines at once.
+
+Installing a newer version of a pack replaces its folder. The app keeps a copy of what you wrote in
+`~/.config/desk-gnomes/own-sayings/<pack>.toml` and adds your lines back that the new version lacks.
+Pack folders loaded with `--pack` are edited in place and get no copy.
+
 The menu bar icon has the quick actions: **Bring On Stage** (call a character out now; again to send it
 off), **Swap Someone Now**, **Everybody…** (all gnomes play an action, e.g. Dance), **Say Something**,
 **Click Through Gnomes** and **Pause and Hide** (⌘H while the menu is open).
@@ -150,6 +162,7 @@ DESK_GNOMES_TOKEN=glpat-… DeskGnomes --gitlab-dry-run    # print what each lin
 DeskGnomes --gitlab-demo                                 # play a few made-up GitLab reactions after start
 DeskGnomes --meeting-demo                                # hold a catch-up meeting with made-up activities
 DeskGnomes --catch-up-test                               # run the wake-up path: backlog → meeting
+DESK_GNOMES_SAYINGS_SELFTEST=1 swift run DeskGnomes --pack DIR   # debug builds: click through the sayings editor on DIR
 ```
 
 The binary inside the app is `/Applications/Desk Gnomes.app/Contents/MacOS/DeskGnomes`.

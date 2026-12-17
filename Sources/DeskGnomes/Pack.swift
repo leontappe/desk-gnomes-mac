@@ -58,7 +58,10 @@ final class Skin {
     let scale: CGFloat
     private(set) var anims: [String: Anim] = [:]
     private(set) var extras: [String: Extra] = [:]
-    let sayings: [String]
+    /// Lines for speech bubbles: the pack's shared ones plus the character's own. The sayings editor updates them in place.
+    var sayings: [String]
+    /// The pack folder this character comes from.
+    let packDir: URL
     /// GitLab username of the person behind the character (`gitlab = "..."` in skin.toml), if the pack says.
     let gitlabUser: String?
     private let sheet: CGImage
@@ -80,6 +83,7 @@ final class Skin {
         anchorY = CGFloat(anchor.count > 1 ? anchor[1] : Double(frameH - 1))
         scale = CGFloat(min(8, max(1, toml["scale"]?.double ?? 2)))
         self.sayings = sayings(name)
+        packDir = dir.deletingLastPathComponent().deletingLastPathComponent()
         gitlabUser = toml["gitlab"]?.string.flatMap { $0.isEmpty ? nil : $0 }
 
         let maxFrames = img.width / frameW
@@ -196,16 +200,11 @@ enum PackLoader {
 
     static func load(pack dir: URL, name: String) -> (skins: [Skin], errors: [String]) {
         var errors: [String] = []
-        var common: [String] = []
-        var perChar: [String: [String]] = [:]
+        var sayings = SayingsFile()
         do {
-            let s = try TOMLParser.parse(file: dir.appendingPathComponent("sayings.toml"))
-            common = s["all"]?.array?.compactMap(\.string) ?? []
-            for (k, v) in s["characters"]?.table ?? [:] { perChar[k] = v.array?.compactMap(\.string) ?? [] }
+            sayings = try SayingsFile.load(packDir: dir)
         } catch {
-            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("sayings.toml").path) {
-                errors.append("\(error)")
-            }
+            errors.append("\(error)")
         }
         var sideViews: Set<String> = []
         if let actions = try? TOMLParser.parse(file: dir.appendingPathComponent("actions.toml")) {
@@ -218,7 +217,7 @@ enum PackLoader {
             guard FileManager.default.fileExists(atPath: sub.appendingPathComponent("skin.toml").path) else { continue }
             do {
                 skins.append(try Skin(dir: sub, pack: name,
-                                      sayings: { (common + (perChar[$0] ?? [])).filter { !$0.isEmpty } },
+                                      sayings: { sayings.lines(for: $0) },
                                       sideViews: sideViews))
             } catch {
                 errors.append("\(error)")
@@ -229,7 +228,7 @@ enum PackLoader {
 
     /// Copy a pack folder (or a .zip containing one, e.g. a GitLab "Download source code" archive)
     /// into the packs directory. Returns the installed pack name.
-    static func install(from source: URL) throws -> String {
+    static func install(from source: URL) throws -> (name: String, keptSayings: Int) {
         let fm = FileManager.default
         var dir = source
         var tmp: URL?
@@ -270,7 +269,10 @@ enum PackLoader {
         // Copy next to the target first, so a failed copy never leaves the old pack deleted.
         let staging = packsDir.appendingPathComponent(".installing-\(UUID().uuidString)", isDirectory: true)
         try fm.copyItem(at: packDir, to: staging)
+        let kept: Int
         do {
+            // Losing the own lines is better than failing the update over an unreadable copy.
+            kept = (try? keepOwnSayings(in: staging, pack: name)) ?? 0
             if fm.fileExists(atPath: dest.path) {
                 _ = try fm.replaceItemAt(dest, withItemAt: staging)
             } else {
@@ -280,7 +282,32 @@ enum PackLoader {
             try? fm.removeItem(at: staging)
             throw error
         }
-        return name
+        return (name, kept)
+    }
+
+    /// Where the sayings editor keeps a copy of each pack's sayings.toml, so a pack update does not lose them.
+    static var ownSayingsDir: URL { configDir.appendingPathComponent("own-sayings") }
+
+    static func isInstalled(_ dir: URL) -> Bool {
+        dir.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path
+            == packsDir.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    static func rememberSayings(_ file: SayingsFile, pack: String) throws {
+        guard isSafeName(pack) else { return }
+        try FileManager.default.createDirectory(at: ownSayingsDir, withIntermediateDirectories: true)
+        try file.render().write(to: ownSayingsDir.appendingPathComponent("\(pack).toml"), atomically: true, encoding: .utf8)
+    }
+
+    /// Add the lines written in the sayings editor that the new copy of the pack lacks. Returns how many.
+    private static func keepOwnSayings(in dir: URL, pack: String) throws -> Int {
+        let own = ownSayingsDir.appendingPathComponent("\(pack).toml")
+        guard FileManager.default.fileExists(atPath: own.path) else { return 0 }
+        let mine = try SayingsFile.load(file: own)
+        var file = try SayingsFile.load(packDir: dir)
+        let added = file.merge(mine)
+        if added > 0 { try file.save(packDir: dir) }
+        return added
     }
 
     /// Pack names become folder names under packsDir: no path separators, no "." or "..".
@@ -298,5 +325,88 @@ enum PackLoader {
             if let found = findPack(in: s, depth: depth - 1) { return found }
         }
         return nil
+    }
+}
+
+/// A pack's sayings.toml, as the sayings editor reads and writes it: `all` for everyone and one list per character.
+struct SayingsFile: Equatable {
+    /// The comment lines at the top of the file, kept as they are.
+    var header: [String] = ["# Sayings shown in a speech bubble now and then.",
+                            "# [all] is shared by every character; [characters] adds per character."]
+    var all: [String] = []
+    var characters: [String: [String]] = [:]
+
+    static func url(packDir: URL) -> URL { packDir.appendingPathComponent("sayings.toml") }
+
+    /// The pack's file, or an empty one if the pack has none.
+    static func load(packDir: URL) throws -> SayingsFile {
+        let u = url(packDir: packDir)
+        guard FileManager.default.fileExists(atPath: u.path) else { return SayingsFile() }
+        return try load(file: u)
+    }
+
+    static func load(file: URL) throws -> SayingsFile {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let toml: [String: TOMLValue]
+        do { toml = try TOMLParser.parse(text) } catch let e as TOMLError {
+            throw TOMLError(description: "\(file.path): \(e.description)")
+        }
+        var f = SayingsFile()
+        f.header = Array(text.components(separatedBy: "\n").prefix { $0.hasPrefix("#") })
+        f.all = toml["all"]?.array?.compactMap(\.string) ?? []
+        for (k, v) in toml["characters"]?.table ?? [:] { f.characters[k] = v.array?.compactMap(\.string) ?? [] }
+        return f
+    }
+
+    /// What a character says: the shared lines, then its own.
+    func lines(for name: String) -> [String] { (all + (characters[name] ?? [])).filter { !$0.isEmpty } }
+
+    /// The file in the layout the mittwald pack uses, characters in alphabetical order.
+    func render() -> String {
+        var out = header.map { $0 + "\n" }.joined()
+        out += "all = [\n" + all.map { "    \(Self.quote($0)),\n" }.joined() + "]\n\n[characters]\n"
+        for k in characters.keys.sorted() {
+            out += "\(Self.key(k)) = [" + (characters[k] ?? []).map(Self.quote).joined(separator: ", ") + "]\n"
+        }
+        return out
+    }
+
+    @discardableResult
+    func save(packDir: URL) throws -> URL {
+        let u = Self.url(packDir: packDir)
+        try render().write(to: u, atomically: true, encoding: .utf8)
+        return u
+    }
+
+    /// Add the lines of `other` that are missing here, keeping their order. Returns how many were added.
+    mutating func merge(_ other: SayingsFile) -> Int {
+        var added = 0
+        for l in other.all where !all.contains(l) { all.append(l); added += 1 }
+        for (k, ls) in other.characters {
+            var mine = characters[k] ?? []
+            for l in ls where !mine.contains(l) { mine.append(l); added += 1 }
+            characters[k] = mine
+        }
+        return added
+    }
+
+    static func quote(_ s: String) -> String {
+        var o = "\""
+        for u in s.unicodeScalars {
+            switch u {
+            case "\"": o += "\\\""
+            case "\\": o += "\\\\"
+            case "\n": o += "\\n"
+            case "\t": o += "\\t"
+            default:
+                if u.value < 0x20 || u.value == 0x7F { o += String(format: "\\u%04X", u.value) } else { o.unicodeScalars.append(u) }
+            }
+        }
+        return o + "\""
+    }
+
+    private static func key(_ k: String) -> String {
+        let bare = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return !k.isEmpty && k.unicodeScalars.allSatisfy { bare.contains($0) } ? k : quote(k)
     }
 }
