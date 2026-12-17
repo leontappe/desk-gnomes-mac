@@ -194,3 +194,8 @@ SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" NOTARY_PROFILE=desk-
 Release: tag `vX.Y.Z`, build signed and notarized, then
 `gh release create vX.Y.Z build/DeskGnomes-X.Y.Z.zip`. The asset name `DeskGnomes-X.Y.Z.zip` is what
 the updater looks for; it accepts only notarized builds with the team ID in `Updater.requirement`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). This covers the app only: character packs, such as the mittwald pack,
+belong to their authors and are not part of this repository.
