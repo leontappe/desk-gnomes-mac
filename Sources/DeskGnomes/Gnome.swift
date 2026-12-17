@@ -246,6 +246,16 @@ final class Gnome {
         say(text, url: url, seconds: seconds)
     }
 
+    /// Stop talking at once (someone said "Rüdiger!").
+    func hush() {
+        bubble?.close()
+        bubble = nil
+        if mode == .meeting, extra != nil {
+            extra = nil
+            playAnim("idle")
+        }
+    }
+
     func leaveMeeting() {
         meetingTarget = nil
         bubbleLift = 0

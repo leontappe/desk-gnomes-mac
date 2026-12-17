@@ -124,7 +124,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         var nextRound: Double = 0
         var endAt: Double?
         var closed = false
+        var spoken: [String: Int] = [:]
+        /// Finished (or went on too long) and waiting for a colleague to stop them.
+        var pendingRuediger: [String] = []
+        var ruedigered: Set<String> = []
     }
+
+    /// Team speak for "you're going too deep into that rabbit hole", after the "Nicht so tief, Rüdiger!" video.
+    static let ruedigerLines = ["Nicht so tief!", "Rüdiger!", "Nicht so tief, Rüdiger!", "Keine Kapriolen!"]
+    /// Summary plus three details, then a colleague steps in.
+    private static let maxMeetingLines = 4
     private var lastReaction: [String: Double] = [:]
     private var lastAnyReaction = 0.0
     private(set) var gitlabCandidates: [String: [String]] = [:]
@@ -934,23 +943,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         guard var m = meeting else { return }
         let present = m.order.compactMap { id in stage.first { $0.skin.id == id } }
         if present.isEmpty { endMeeting(); return }
+        func gnome(_ id: String) -> Gnome? { present.first { $0.skin.id == id && $0.isInMeeting } }
+        func lift(_ id: String) -> CGFloat { CGFloat((m.order.firstIndex(of: id) ?? 0) % 3) * 44 }
         if m.nextRound == 0 {
             // Wait until everyone has arrived (or 25 s), then everybody talks at once.
             guard present.allSatisfy(\.isInMeeting) || now > m.gatherUntil else { return }
             m.nextRound = now + 0.6
         }
         if now >= m.nextRound, !m.closed {
-            var spoke = false
-            for (i, id) in m.order.enumerated() {
-                guard var lines = m.talk[id], !lines.isEmpty,
-                      let g = present.first(where: { $0.skin.id == id }), g.isInMeeting else { continue }
+            var busy = Set<String>()
+            // First the interruptions: someone stops each finished (or endless) monologue.
+            for target in m.pendingRuediger {
+                guard let t = gnome(target) else { m.ruedigered.insert(target); continue }
+                // Someone who just shouted keeps their bubble this round; they get theirs next round.
+                if busy.contains(target) { continue }
+                let others = m.order.filter { $0 != target && gnome($0) != nil && !busy.contains($0) }
+                // Preferably someone who has had their say already.
+                let calm = others.filter { m.ruedigered.contains($0) || (m.talk[$0]?.isEmpty ?? true) }
+                guard let shouterID = calm.randomElement() ?? others.randomElement(), let shouter = gnome(shouterID) else {
+                    continue   // nobody free this round: next round
+                }
+                t.hush()
+                let shout = Self.ruedigerLines.randomElement()!
+                shouter.meetingSay(shout, url: nil, lift: lift(shouterID), seconds: 3)
+                if debug { print("meeting: \(shouter.skin.name) → \(t.skin.name): \(shout)"); fflush(stdout) }
+                busy.insert(shouterID)
+                busy.insert(target)
+                m.ruedigered.insert(target)
+            }
+            let done = m.ruedigered
+            m.pendingRuediger.removeAll { done.contains($0) }
+            // Then everybody else keeps oversharing.
+            var spoke = !busy.isEmpty
+            for id in m.order where !busy.contains(id) && !m.ruedigered.contains(id) && !m.pendingRuediger.contains(id) {
+                guard var lines = m.talk[id], !lines.isEmpty, let g = gnome(id) else { continue }
                 let line = lines.removeFirst()
                 m.talk[id] = lines
+                m.spoken[id, default: 0] += 1
                 // Neighbours' bubbles at three heights, so they overlap less.
-                g.meetingSay(line.text, url: line.url, lift: CGFloat(i % 3) * 44, seconds: 3.6)
+                g.meetingSay(line.text, url: line.url, lift: lift(id), seconds: 3.6)
+                if debug { print("meeting: \(g.skin.name): \(line.text)"); fflush(stdout) }
                 spoke = true
+                if lines.isEmpty || m.spoken[id]! >= Self.maxMeetingLines { m.pendingRuediger.append(id) }
             }
-            if spoke {
+            if spoke || !m.pendingRuediger.isEmpty {
                 m.nextRound = now + 3.4 + Double.random(in: 0...0.6)
             } else {
                 m.closed = true

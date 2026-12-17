@@ -100,8 +100,11 @@ the gnomes are hidden or the screens sleep. **Try It** in the settings plays a f
 the first round of checks (about a minute) collects what happened meanwhile instead of replaying it
 reaction by reaction. If two or more people were busy, they meet in the middle of the main screen:
 whoever already stands there walks over, the others drop in, and then everybody talks at once: first a
-summary (“Seit vorhin: 3× gemergt, 1× Pipeline rot, 5× Kommentar 🙈”), then up to five details each,
-bubbles at staggered heights and clickable like any other. Someone closes the meeting and everyone goes
+summary (“Seit vorhin: 3× gemergt, 1× Pipeline rot, 5× Kommentar 🙈”), then details, bubbles at
+staggered heights and clickable like any other. Nobody gets to the end of their story: after their last
+bubble, or after four when they go too deep, a colleague cuts in with “Nicht so tief!”, “Rüdiger!”,
+“Nicht so tief, Rüdiger!” or “Keine Kapriolen!” (team speak for a rabbit hole, after the model-plane
+video). Once everyone has been stopped, someone closes the meeting and everyone goes
 back to what they were doing; people who only came for the meeting leave again. With only one busy
 person, or with “After a break, everyone catches up in a meeting” switched off, each person gets one
 reaction with the summary. **Try a Meeting** in the settings and **Hold a Meeting** in the menu show
