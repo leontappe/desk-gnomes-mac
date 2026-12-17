@@ -81,7 +81,8 @@ enum Main {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeHost, SettingsModel {
-    static let releasesURL = URL(string: "https://gitlab.mittwald.it/ltappe/desk-gnomes-mac/-/releases")!
+    static let releasesURL = Updater.releasesPage
+    let updater = Updater()
 
     private let world = World()
     private(set) var skins: [Skin] = []
@@ -285,6 +286,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         set { defaults.set(newValue, forKey: "gitlabScope"); restartGitLab() }
     }
 
+    var autoUpdate: Bool {
+        get { defaults.object(forKey: "autoUpdate") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "autoUpdate") }
+    }
+    var updateStatus: String { updater.statusText }
+    var updateVersion: String? { updater.available?.version }
+    var canUpdate: Bool { updater.blocker == nil }
+    func checkForUpdates() { updater.check(userInitiated: true) }
+    func installUpdate() { updater.install() }
+
     var catchUpMeetings: Bool {
         get { defaults.object(forKey: "catchUpMeetings") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "catchUpMeetings") }
@@ -416,6 +427,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        updater.onChange = { [weak self] in self?.settings?.refresh() }
+        // A relaunch would interrupt a meeting and bring paused gnomes back while someone presents.
+        updater.mayInstallNow = { [weak self] in self.map { $0.meeting == nil && !$0.hidden } ?? false }
+        updater.autoInstall = { [weak self] in self?.autoUpdate ?? false }
 
         #if DEBUG
         if ProcessInfo.processInfo.environment["DESK_GNOMES_SAYINGS_SELFTEST"] != nil {
@@ -444,6 +459,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
             return
         }
         DispatchQueue.main.async { self.firstRun() }
+        updater.start()
+        announceUpdate()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1067,16 +1084,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
 
     private func demoSamples() -> [(ActivityKind, String, URL)] {
         // Made up, but the links go to this app's own project so clicking a bubble can be tried.
-        let repo = Self.releasesURL.deletingLastPathComponent().deletingLastPathComponent()
+        let repo = Self.releasesURL.deletingLastPathComponent()
         return [
-            (.merged, "desk-gnomes-mac!42 gemergt 🍺 Demo-Feature", repo.appendingPathComponent("-/merge_requests")),
-            (.pipelineFailed, "Pipeline rot 💥 desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
-            (.approved, "LGTM 👍 desk-gnomes-mac!42", repo.appendingPathComponent("-/merge_requests")),
+            (.merged, "desk-gnomes-mac!42 gemergt 🍺 Demo-Feature", repo.appendingPathComponent("pulls")),
+            (.pipelineFailed, "Pipeline rot 💥 desk-gnomes-mac main", repo.appendingPathComponent("actions")),
+            (.approved, "LGTM 👍 desk-gnomes-mac!42", repo.appendingPathComponent("pulls")),
             (.tag, "Release desk-gnomes-mac v1.0.0 🎸", Self.releasesURL),
-            (.pipelineFixed, "Wieder grün ✅ desk-gnomes-mac main", repo.appendingPathComponent("-/pipelines")),
-            (.comment, "Kommentar in desk-gnomes-mac zu Bessere Gnome", repo.appendingPathComponent("-/merge_requests")),
-            (.issueClosed, "desk-gnomes-mac#7 erledigt ✔︎ Gnome zu leise", repo.appendingPathComponent("-/issues")),
-            (.mrOpened, "Neuer MR in desk-gnomes-mac: Mehr Bier", repo.appendingPathComponent("-/merge_requests")),
+            (.pipelineFixed, "Wieder grün ✅ desk-gnomes-mac main", repo.appendingPathComponent("actions")),
+            (.comment, "Kommentar in desk-gnomes-mac zu Bessere Gnome", repo.appendingPathComponent("pulls")),
+            (.issueClosed, "desk-gnomes-mac#7 erledigt ✔︎ Gnome zu leise", repo.appendingPathComponent("issues")),
+            (.mrOpened, "Neuer MR in desk-gnomes-mac: Mehr Bier", repo.appendingPathComponent("pulls")),
         ]
     }
 
@@ -1145,6 +1162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         hide.state = hidden ? .on : .off
         menu.addItem(hide)
         menu.addItem(.separator())
+        if updater.blocker == nil {
+            menu.addItem(item(updater.available.map { "Install Update \($0.version)" } ?? "Check for Updates…", #selector(checkUpdatesAction)))
+        }
         menu.addItem(item("About Desk Gnomes", #selector(about)))
         menu.addItem(item("Quit Desk Gnomes", #selector(quit), key: "q"))
     }
@@ -1160,6 +1180,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     private func showSettings() {
         if settings == nil { settings = SettingsWindowController(model: self) }
         settings?.show()
+    }
+
+    /// After an update relaunched the app, someone announces the new version (the bubble links to its notes).
+    private func announceUpdate() {
+        guard let v = defaults.string(forKey: "updatedTo") else { return }
+        let notes = defaults.string(forKey: "updatedNotes").flatMap(URL.init(string:))
+        defaults.removeObject(forKey: "updatedTo")
+        defaults.removeObject(forKey: "updatedNotes")
+        guard v == updater.current else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            self?.trySaying("Frisch aktualisiert auf \(v) ✨", skinID: nil, url: notes)
+        }
+    }
+
+    @objc private func checkUpdatesAction() {
+        if updater.available != nil { updater.install() } else { updater.check(userInitiated: true); showSettings() }
     }
 
     @objc private func openSayings() {
@@ -1182,14 +1218,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
     }
 
     /// A line to say as soon as its gnome stands somewhere, for “Say It” in the sayings editor.
-    private var pendingLine: (id: String, text: String, until: Double)?
+    private var pendingLine: (id: String, text: String, url: URL?, until: Double)?
 
-    func trySaying(_ text: String, skinID: String?) {
+    func trySaying(_ text: String, skinID: String?) { trySaying(text, skinID: skinID, url: nil) }
+
+    func trySaying(_ text: String, skinID: String?, url: URL?) {
         guard !hidden else { return }
         if let id = skinID ?? stage.filter({ $0.isGrounded && $0.mode != .land }).randomElement()?.skin.id
             ?? stage.randomElement()?.skin.id ?? skins.randomElement()?.id {
             if !stage.contains(where: { $0.skin.id == id }) { bringOn(id) }
-            pendingLine = (id, text, CACurrentMediaTime() + 20)
+            pendingLine = (id, text, url, CACurrentMediaTime() + 20)
             sayPendingLine()
         }
     }
@@ -1200,7 +1238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, GnomeH
         guard let g = stage.first(where: { $0.skin.id == p.id }) else { return }
         guard g.isGrounded, g.mode != .land, !g.isInMeeting else { return }
         pendingLine = nil
-        g.say(p.text)
+        g.say(p.text, url: p.url)
     }
 
     var onStageIDs: Set<String> { Set(stage.map(\.skin.id)) }

@@ -44,6 +44,13 @@ protocol SettingsModel: AnyObject {
     func findOnGitLab(progress: @escaping (String) -> Void)
     func gitlabDemo()
 
+    var autoUpdate: Bool { get set }
+    var updateStatus: String { get }
+    var updateVersion: String? { get }
+    var canUpdate: Bool { get }
+    func checkForUpdates()
+    func installUpdate()
+
     func saveSayings(_ file: SayingsFile, pack: String) throws -> URL
     func trySaying(_ text: String, skinID: String?)
 }
@@ -71,6 +78,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var desktopPage = NSStackView()
     private var gitlabPage = NSStackView()
     private var sayingsPage: SayingsPage!
+    private let autoUpdate = NSButton(checkboxWithTitle: "Update automatically", target: nil, action: nil)
+    private let updateButton = NSButton(title: "Check Now", target: nil, action: nil)
+    private let updateStatus = NSTextField(labelWithString: "")
     private let glHost = NSTextField(string: "")
     private let glStatus = NSTextField(wrappingLabelWithString: "")
     private let glConnect = NSButton(title: "Connect…", target: nil, action: nil)
@@ -182,11 +192,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         packButtons.spacing = 8
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        autoUpdate.target = self
+        autoUpdate.action = #selector(autoUpdateChanged)
+        autoUpdate.toolTip = "Looks for a new version on GitHub every few hours and installs it, unless a meeting is going on or the gnomes are paused."
+        updateButton.target = self
+        updateButton.action = #selector(updateClicked)
+        updateButton.controlSize = .small
+        updateStatus.textColor = .secondaryLabelColor
+        updateStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        updateStatus.lineBreakMode = .byTruncatingTail
         let footer = NSStackView(views: [
             NSTextField(labelWithString: "Version \(version)"),
-            linkButton("Releases and updates", AppDelegate.releasesURL),
+            autoUpdate, updateButton, updateStatus,
+            linkButton("Releases", AppDelegate.releasesURL),
         ])
         footer.spacing = 12
+        footer.setCustomSpacing(6, after: updateButton)
         (footer.views.first as? NSTextField)?.textColor = .secondaryLabelColor
 
         let checks = NSStackView(views: [greetings, beer, clickThrough, hideCapture, captureHint, login, loginHint])
@@ -276,6 +297,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         refreshGitLab(model)
         refreshLive()
         if !sayingsPage.isHidden { sayingsPage.refresh() }
+        autoUpdate.state = model.autoUpdate ? .on : .off
+        autoUpdate.isHidden = !model.canUpdate
+        updateButton.isHidden = !model.canUpdate
+        updateButton.title = model.updateVersion.map { "Install \($0)" } ?? "Check Now"
+        updateStatus.stringValue = model.updateStatus
         login.state = model.openAtLogin ? .on : .off
         login.isEnabled = model.canOpenAtLogin
         loginHint.isHidden = model.canOpenAtLogin
@@ -657,6 +683,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         default: break
         }
         refresh()
+    }
+
+    @objc private func autoUpdateChanged() { model?.autoUpdate = autoUpdate.state == .on }
+
+    @objc private func updateClicked() {
+        guard let model else { return }
+        if model.updateVersion != nil { model.installUpdate() } else { model.checkForUpdates() }
     }
 
     @objc private func install() { model?.installPack(); refresh() }

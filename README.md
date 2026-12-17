@@ -14,18 +14,23 @@ character art of its own.
 ## Install (no terminal needed)
 
 1. Download `DeskGnomes-<version>.zip` from the
-   [latest release](https://gitlab.mittwald.it/ltappe/desk-gnomes-mac/-/releases). Safari unpacks it
+   [latest release](https://github.com/leontappe/desk-gnomes-mac/releases/latest). Safari unpacks it
    for you; otherwise double-click the zip.
-2. Drag **Desk Gnomes** into your **Applications** folder and open it from there.
-3. If macOS says it cannot check the app for malware (releases that are not notarized):
-   click **Done**, open **System Settings → Privacy & Security**, scroll down to
-   *“Desk Gnomes” was blocked* and click **Open Anyway**. Only needed once.
-4. Download the character pack: on
-   [desk-gnomes-mittwald](https://gitlab.mittwald.it/jkuettner/desk-gnomes-mittwald) click
+2. Drag **Desk Gnomes** into your **Applications** folder and open it from there. The app is signed
+   and notarized by Apple.
+3. Get a character pack. At mittwald: on
+   [desk-gnomes-mittwald](https://gitlab.mittwald.it/jkuettner/desk-gnomes-mittwald) (internal) click
    **Code → Download source code → zip**
    ([direct link](https://gitlab.mittwald.it/jkuettner/desk-gnomes-mittwald/-/archive/master/desk-gnomes-mittwald-master.zip)).
-5. The app welcomes you and asks for the pack: click **Install Pack…** and choose the download
+4. The app welcomes you and asks for the pack: click **Install Pack…** and choose the download
    (the `.zip`, or the folder if Safari unpacked it).
+
+**Updates install themselves.** Every few hours the app looks for a new release here on GitHub. It
+installs one only if it is the same app, signed by the same developer and notarized by Apple, and
+waits while a meeting is going on or the gnomes are paused. Afterwards a gnome tells you the new
+version; click the bubble for what's new. Switch it off with “Update automatically” at the bottom
+of the settings; **Check for Updates…** in the menu works either way. Releases before 0.3.9 have no
+updater: install 0.3.9 by hand once.
 
 The app lives in the menu bar (the waving figure) and has no Dock icon. Opening the app again, for
 example from Launchpad or Spotlight, shows the settings window. That also helps when the menu bar is
@@ -186,4 +191,6 @@ SIGN_IDENTITY="Developer ID Application: <Name> (<TEAMID>)" NOTARY_PROFILE=desk-
   scripts/build-app.sh 0.2.0
 ```
 
-Release: tag `vX.Y.Z`, build, then `glab release create vX.Y.Z build/DeskGnomes-X.Y.Z.zip`.
+Release: tag `vX.Y.Z`, build signed and notarized, then
+`gh release create vX.Y.Z build/DeskGnomes-X.Y.Z.zip`. The asset name `DeskGnomes-X.Y.Z.zip` is what
+the updater looks for; it accepts only notarized builds with the team ID in `Updater.requirement`.
