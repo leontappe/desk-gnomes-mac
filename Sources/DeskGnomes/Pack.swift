@@ -203,6 +203,9 @@ enum PackLoader {
         var sayings = SayingsFile()
         do {
             sayings = try SayingsFile.load(packDir: dir)
+            for g in sayings.unknownGroups() {
+                errors.append("\(SayingsFile.url(packDir: dir).path): \(g) is not a group in pack.toml; its lines are not used")
+            }
         } catch {
             errors.append("\(error)")
         }
@@ -335,6 +338,38 @@ struct SayingsFile: Equatable {
                             "# [all] is shared by every character; [characters] adds per character."]
     var all: [String] = []
     var characters: [String: [String]] = [:]
+    /// `[[shared]]` blocks: lines for some characters. `who` is a selector: "all", a name, "@group"
+    /// (pack.toml `[groups]`), and "!name" / "!@group" to leave someone out.
+    /// Read-only here: the editor does not change them, and `render` writes `sharedText`.
+    var shared: [Shared] = []
+    /// The [[shared]] blocks exactly as the file has them, so saving leaves their layout, comments and keys alone.
+    var sharedText = ""
+    /// The same for [[shared]] blocks that come after another table (after [characters]); they stay there.
+    var sharedTail = ""
+    /// `[groups]` of the pack's pack.toml, for "@group" in `who`. Not part of sayings.toml.
+    var groups: [String: [String]] = [:]
+
+    struct Shared: Equatable {
+        var who: [String]
+        var says: [String]
+    }
+
+    /// Whether the selector `who` picks the character `name`.
+    func selects(_ who: [String], _ name: String) -> Bool {
+        func hit(_ sel: String) -> Bool {
+            if sel == "all" { return true }
+            if sel.hasPrefix("@") { return groups[String(sel.dropFirst())]?.contains(name) ?? false }
+            return sel == name
+        }
+        let out = who.filter { $0.hasPrefix("!") }.map { String($0.dropFirst()) }
+        return who.contains { !$0.hasPrefix("!") && hit($0) } && !out.contains(where: hit)
+    }
+
+    /// "@group" names used in a `who` that pack.toml does not define (a typo, or pack.toml is unreadable).
+    func unknownGroups() -> [String] {
+        let used = shared.flatMap(\.who).map { $0.hasPrefix("!") ? String($0.dropFirst()) : $0 }
+        return Set(used.filter { $0.hasPrefix("@") && groups[String($0.dropFirst())] == nil }).sorted()
+    }
 
     static func url(packDir: URL) -> URL { packDir.appendingPathComponent("sayings.toml") }
 
@@ -342,7 +377,11 @@ struct SayingsFile: Equatable {
     static func load(packDir: URL) throws -> SayingsFile {
         let u = url(packDir: packDir)
         guard FileManager.default.fileExists(atPath: u.path) else { return SayingsFile() }
-        return try load(file: u)
+        var f = try load(file: u)
+        if let pack = try? TOMLParser.parse(file: packDir.appendingPathComponent("pack.toml")) {
+            for (k, v) in pack["groups"]?.table ?? [:] { f.groups[k] = v.array?.compactMap(\.string) ?? [] }
+        }
+        return f
     }
 
     static func load(file: URL) throws -> SayingsFile {
@@ -355,19 +394,44 @@ struct SayingsFile: Equatable {
         f.header = Array(text.components(separatedBy: "\n").prefix { $0.hasPrefix("#") })
         f.all = toml["all"]?.array?.compactMap(\.string) ?? []
         for (k, v) in toml["characters"]?.table ?? [:] { f.characters[k] = v.array?.compactMap(\.string) ?? [] }
+        for v in toml["shared"]?.array ?? [] {
+            f.shared.append(Shared(who: v["who"]?.array?.compactMap(\.string) ?? [],
+                                   says: v["says"]?.array?.compactMap(\.string) ?? []))
+        }
+        // The lines from each "[[" header up to the next "[table]" header. Headers may be indented.
+        var inBlock = false, afterTable = false
+        var kept: [String] = [], tail: [String] = []
+        for l in text.components(separatedBy: "\n") {
+            let t = l.drop { $0 == " " || $0 == "\t" }
+            if t.hasPrefix("[") {
+                inBlock = t.hasPrefix("[[")
+                if !inBlock { afterTable = true }
+            }
+            if inBlock { if afterTable { tail.append(l) } else { kept.append(l) } }
+        }
+        f.sharedText = kept.joined(separator: "\n").trimmingCharacters(in: .newlines)
+        f.sharedTail = tail.joined(separator: "\n").trimmingCharacters(in: .newlines)
         return f
     }
 
-    /// What a character says: the shared lines, then its own.
-    func lines(for name: String) -> [String] { (all + (characters[name] ?? [])).filter { !$0.isEmpty } }
+    /// What a character says: the lines for everyone, those of its [[shared]] blocks, then its own.
+    func lines(for name: String) -> [String] { sharedLines(for: name) + (characters[name] ?? []).filter { !$0.isEmpty } }
+
+    /// The lines a character has without its own: those for everyone and those of its [[shared]] blocks.
+    func sharedLines(for name: String) -> [String] {
+        (all + shared.filter { selects($0.who, name) }.flatMap(\.says)).filter { !$0.isEmpty }
+    }
 
     /// The file in the layout the mittwald pack uses, characters in alphabetical order.
     func render() -> String {
         var out = header.map { $0 + "\n" }.joined()
-        out += "all = [\n" + all.map { "    \(Self.quote($0)),\n" }.joined() + "]\n\n[characters]\n"
+        out += "all = [\n" + all.map { "    \(Self.quote($0)),\n" }.joined() + "]\n\n"
+        if !sharedText.isEmpty { out += sharedText + "\n\n" }
+        out += "[characters]\n"
         for k in characters.keys.sorted() {
             out += "\(Self.key(k)) = [" + (characters[k] ?? []).map(Self.quote).joined(separator: ", ") + "]\n"
         }
+        if !sharedTail.isEmpty { out += "\n" + sharedTail + "\n" }
         return out
     }
 
@@ -384,7 +448,8 @@ struct SayingsFile: Equatable {
         for l in other.all where !all.contains(l) { all.append(l); added += 1 }
         for (k, ls) in other.characters {
             var mine = characters[k] ?? []
-            for l in ls where !mine.contains(l) { mine.append(l); added += 1 }
+            let moved = sharedLines(for: k)   // the pack may have moved a line into `all` or a [[shared]] block
+            for l in ls where !mine.contains(l) && !moved.contains(l) { mine.append(l); added += 1 }
             characters[k] = mine
         }
         return added

@@ -18,6 +18,7 @@ enum Main {
             """)
             return
         }
+        if args.contains("--self-test") { exit(SelfTest.run()) }
         if let i = args.firstIndex(of: "--install-pack"), i + 1 < args.count {
             do {
                 let (name, kept) = try PackLoader.install(from: URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath))

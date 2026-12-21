@@ -167,8 +167,9 @@ final class SayingsPage: NSStackView, NSTableViewDataSource, NSTableViewDelegate
         }
         lines = linesOf(w)
         lineTable.reloadData()
-        let shared = files[w.pack]?.all.count ?? 0
-        let forEveryone = shared == 1 ? "the line for everyone" : "the \(shared) lines for everyone"
+        // What the character says besides its own lines: those for everyone and those of its groups.
+        let shared = w.skin.flatMap { files[w.pack]?.sharedLines(for: $0.name).count } ?? 0
+        let forEveryone = shared == 1 ? "one shared line" : "\(shared) shared lines"
         if let s = w.skin {
             heading.stringValue = lines.isEmpty
                 ? "\(s.displayName) has no catchphrase yet. Add one!" + (shared > 0 ? " (Until then: \(forEveryone).)" : "")

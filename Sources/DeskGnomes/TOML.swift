@@ -56,6 +56,9 @@ struct TOMLParser {
         }
     }
 
+    /// Holds [[name]] tables while parsing; no bare key can start with a space.
+    private static let arrayPrefix = " array "
+
     private var peek: Unicode.Scalar? { i < s.count ? s[i] : nil }
 
     private func fail(_ m: String) -> TOMLError { TOMLError(description: "line \(line): \(m)") }
@@ -78,15 +81,36 @@ struct TOMLParser {
     private mutating func document() throws -> [String: TOMLValue] {
         var root: [String: TOMLValue] = [:]
         var current: [String] = []
+        var arrayTables: [String: Int] = [:]
         while true {
             skipSpace(newlines: true)
-            guard let c = peek else { break }
+            guard let c = peek else {
+                // Turn the collected [[name]] tables into arrays, in file order.
+                for (name, n) in arrayTables {
+                    let items = root[Self.arrayPrefix + name]?.table ?? [:]
+                    root[Self.arrayPrefix + name] = nil
+                    guard root[name] == nil else { throw TOMLError(description: "\(name) is both [[\(name)]] and a key or table") }
+                    root[name] = .array((0..<n).compactMap { items[String($0)] })
+                }
+                break
+            }
             if c == "[" {
                 i += 1
+                let isArray = peek == "["
+                if isArray { i += 1 }
                 current = try keyPath()
                 skipSpace(newlines: false)
                 guard peek == "]" else { throw fail("expected ]") }
                 i += 1
+                if isArray {
+                    // [[name]]: one more table in the array `name`; its keys go to "name.<index>".
+                    guard peek == "]" else { throw fail("expected ]]") }
+                    i += 1
+                    guard current.count == 1 else { throw fail("[[a.b]] is not supported") }
+                    let n = arrayTables[current[0], default: 0]
+                    arrayTables[current[0]] = n + 1
+                    current = [Self.arrayPrefix + current[0], String(n)]
+                }
                 try Self.ensureTable(&root, current)
             } else {
                 let path = try keyPath()

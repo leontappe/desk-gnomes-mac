@@ -168,6 +168,7 @@ DESK_GNOMES_TOKEN=glpat-… DeskGnomes --gitlab-dry-run    # print what each lin
 DeskGnomes --gitlab-demo                                 # play a few made-up GitLab reactions after start
 DeskGnomes --meeting-demo                                # hold a catch-up meeting with made-up activities
 DeskGnomes --catch-up-test                               # run the wake-up path: backlog → meeting
+swift run DeskGnomes --self-test                          # check the pack file reading (TOML, [[shared]] sayings); exit code 1 on failure
 DESK_GNOMES_SAYINGS_SELFTEST=1 swift run DeskGnomes --pack DIR   # debug builds: click through the sayings editor on DIR
 ```
 
